@@ -69,49 +69,82 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.DB.Close() }
 
-const schemaVersion = 1
+const schemaVersion = 4
 
-var schemaStatements = []string{
-	`CREATE TABLE folders (
-		id        INTEGER PRIMARY KEY,
-		parent_id INTEGER NOT NULL REFERENCES folders(id),
-		name      TEXT    NOT NULL CHECK(length(name) BETWEEN 1 AND 64),
-		is_public INTEGER CHECK(is_public IN (0, 1)),
-		sort      INTEGER NOT NULL DEFAULT 0,
-		UNIQUE(parent_id, name)
-	)`,
-	`INSERT INTO folders(id, parent_id, name, is_public) VALUES (1, 1, '_root', 0)`,
-	`CREATE TABLE pages (
-		id         TEXT    PRIMARY KEY,
-		folder_id  INTEGER NOT NULL REFERENCES folders(id),
-		filename   TEXT    NOT NULL,
-		title      TEXT    NOT NULL,
-		html       BLOB    NOT NULL,
-		body_text  TEXT    NOT NULL,
-		size       INTEGER NOT NULL,
-		sha256     TEXT    NOT NULL,
-		sort       INTEGER NOT NULL DEFAULT 0,
-		created_at INTEGER NOT NULL,
-		updated_at INTEGER NOT NULL
-	)`,
-	`CREATE UNIQUE INDEX idx_pages_folder_filename ON pages(folder_id, filename)`,
-	`CREATE TABLE sessions (
-		id         TEXT    PRIMARY KEY,
-		created_at INTEGER NOT NULL,
-		renewed_at INTEGER NOT NULL,
-		pwd_fp     TEXT    NOT NULL,
-		ip         TEXT    NOT NULL DEFAULT '',
-		ua         TEXT    NOT NULL DEFAULT ''
-	)`,
-	`CREATE TABLE site_pages (
-		slug       TEXT    PRIMARY KEY,
-		title      TEXT    NOT NULL,
-		body       TEXT    NOT NULL DEFAULT '',
-		updated_at INTEGER NOT NULL
-	)`,
-	`INSERT INTO site_pages(slug, title, body, updated_at) VALUES
-		('home',  '首页', '这里存放我的学习课件。', 0),
-		('about', '个人', '这里写自我介绍。', 0)`,
+type migration struct {
+	version int
+	stmts   []string
+}
+
+// migrations 必须按 version 升序排列。Migrate 只执行当前
+// user_version 之后的版本，避免老库升级时重跑建表语句。
+var migrations = []migration{
+	{version: 1, stmts: []string{
+		`CREATE TABLE folders (
+			id        INTEGER PRIMARY KEY,
+			parent_id INTEGER NOT NULL REFERENCES folders(id),
+			name      TEXT    NOT NULL CHECK(length(name) BETWEEN 1 AND 64),
+			is_public INTEGER CHECK(is_public IN (0, 1)),
+			sort      INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(parent_id, name)
+		)`,
+		`INSERT INTO folders(id, parent_id, name, is_public) VALUES (1, 1, '_root', 0)`,
+		`CREATE TABLE pages (
+			id         TEXT    PRIMARY KEY,
+			folder_id  INTEGER NOT NULL REFERENCES folders(id),
+			filename   TEXT    NOT NULL,
+			title      TEXT    NOT NULL,
+			html       BLOB    NOT NULL,
+			body_text  TEXT    NOT NULL,
+			size       INTEGER NOT NULL,
+			sha256     TEXT    NOT NULL,
+			sort       INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE UNIQUE INDEX idx_pages_folder_filename ON pages(folder_id, filename)`,
+		`CREATE TABLE sessions (
+			id         TEXT    PRIMARY KEY,
+			created_at INTEGER NOT NULL,
+			renewed_at INTEGER NOT NULL,
+			pwd_fp     TEXT    NOT NULL,
+			ip         TEXT    NOT NULL DEFAULT '',
+			ua         TEXT    NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE site_pages (
+			slug       TEXT    PRIMARY KEY,
+			title      TEXT    NOT NULL,
+			body       TEXT    NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		)`,
+		`INSERT INTO site_pages(slug, title, body, updated_at) VALUES
+			('home',  '首页', '这里存放我的学习课件。', 0),
+			('about', '个人', '这里写自我介绍。', 0)`,
+	}},
+	{version: 2, stmts: []string{
+		`CREATE TABLE mcp_tokens (
+			id             TEXT    PRIMARY KEY,
+			name           TEXT    NOT NULL,
+			token_hash     TEXT    NOT NULL UNIQUE,
+			prefix         TEXT    NOT NULL,
+			scopes         TEXT    NOT NULL,
+			root_folder_id INTEGER NOT NULL REFERENCES folders(id),
+			created_at     INTEGER NOT NULL,
+			last_used_at   INTEGER NOT NULL DEFAULT 0,
+			expires_at     INTEGER NOT NULL,
+			revoked_at     INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE INDEX idx_mcp_tokens_root_folder ON mcp_tokens(root_folder_id)`,
+	}},
+	{version: 3, stmts: []string{
+		// source 记录最后写入者：admin 或 mcp。
+		// 老数据全部算 admin，因为 MCP 通道是后加的。
+		`ALTER TABLE pages ADD COLUMN source TEXT NOT NULL DEFAULT 'admin'`,
+	}},
+	{version: 4, stmts: []string{
+		// 目录也记来源：mcp 建的目录才允许 AI 改可见性。
+		`ALTER TABLE folders ADD COLUMN source TEXT NOT NULL DEFAULT 'admin'`,
+	}},
 }
 
 // Migrate 按 PRAGMA user_version 执行迁移。整个迁移在单个事务内完成。
@@ -133,9 +166,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, stmt := range schemaStatements {
-		if _, err := tx.ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("执行迁移语句: %w", err)
+	for _, m := range migrations {
+		if m.version <= version {
+			continue
+		}
+		for _, stmt := range m.stmts {
+			if _, err := tx.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("执行迁移 v%d: %w", m.version, err)
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {

@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+// 写入来源。source 决定谁能覆盖谁：mcp 不能覆盖 admin 的课件。
+const (
+	SourceAdmin = "admin"
+	SourceMCP   = "mcp"
+)
+
 // PageMeta 是 pages 的元数据（不含 html / body_text）。
 type PageMeta struct {
 	ID        string
@@ -16,6 +22,7 @@ type PageMeta struct {
 	Size      int64
 	SHA256    string
 	Sort      int64
+	Source    string
 	CreatedAt int64
 	UpdatedAt int64
 }
@@ -33,11 +40,11 @@ type SearchHit struct {
 	BodyText string
 }
 
-const pageMetaCols = `id, folder_id, filename, title, size, sha256, sort, created_at, updated_at`
+const pageMetaCols = `id, folder_id, filename, title, size, sha256, sort, source, created_at, updated_at`
 
 func scanPageMeta(row interface{ Scan(...any) error }) (*PageMeta, error) {
 	var p PageMeta
-	err := row.Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.CreatedAt, &p.UpdatedAt)
+	err := row.Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.Source, &p.CreatedAt, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -67,7 +74,7 @@ func (s *Store) PageContent(ctx context.Context, q Querier, folderID int64, file
 	err := q.QueryRowContext(ctx,
 		`SELECT `+pageMetaCols+`, html, body_text FROM pages WHERE folder_id = ? AND filename = ?`,
 		folderID, filename).
-		Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.CreatedAt, &p.UpdatedAt, &p.HTML, &p.BodyText)
+		Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.Source, &p.CreatedAt, &p.UpdatedAt, &p.HTML, &p.BodyText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -88,7 +95,7 @@ func (s *Store) PagesByFolder(ctx context.Context, q Querier, folderID int64) ([
 	var out []PageMeta
 	for rows.Next() {
 		var p PageMeta
-		if err := rows.Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.Source, &p.CreatedAt, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -112,7 +119,7 @@ func (s *Store) SearchCandidates(ctx context.Context, q Querier, pattern string,
 	var out []SearchHit
 	for rows.Next() {
 		var h SearchHit
-		if err := rows.Scan(&h.ID, &h.FolderID, &h.Filename, &h.Title, &h.Size, &h.SHA256, &h.Sort, &h.CreatedAt, &h.UpdatedAt, &h.BodyText); err != nil {
+		if err := rows.Scan(&h.ID, &h.FolderID, &h.Filename, &h.Title, &h.Size, &h.SHA256, &h.Sort, &h.Source, &h.CreatedAt, &h.UpdatedAt, &h.BodyText); err != nil {
 			return nil, err
 		}
 		out = append(out, h)
@@ -141,16 +148,16 @@ func (s *Store) PageCounts(ctx context.Context, q Querier) (map[int64]int, error
 
 func (s *Store) InsertPage(ctx context.Context, q Querier, p *Page) error {
 	_, err := q.ExecContext(ctx,
-		`INSERT INTO pages(id, folder_id, filename, title, html, body_text, size, sha256, sort, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.FolderID, p.Filename, p.Title, p.HTML, p.BodyText, p.Size, p.SHA256, p.Sort, p.CreatedAt, p.UpdatedAt)
+		`INSERT INTO pages(id, folder_id, filename, title, html, body_text, size, sha256, sort, source, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.FolderID, p.Filename, p.Title, p.HTML, p.BodyText, p.Size, p.SHA256, p.Sort, p.Source, p.CreatedAt, p.UpdatedAt)
 	return err
 }
 
-func (s *Store) UpdatePageContent(ctx context.Context, q Querier, id, title string, html []byte, body string, size int64, sha string, now int64) error {
+func (s *Store) UpdatePageContent(ctx context.Context, q Querier, id, title string, html []byte, body string, size int64, sha, source string, now int64) error {
 	res, err := q.ExecContext(ctx,
-		`UPDATE pages SET title = ?, html = ?, body_text = ?, size = ?, sha256 = ?, updated_at = ? WHERE id = ?`,
-		title, html, body, size, sha, now, id)
+		`UPDATE pages SET title = ?, html = ?, body_text = ?, size = ?, sha256 = ?, source = ?, updated_at = ? WHERE id = ?`,
+		title, html, body, size, sha, source, now, id)
 	if err != nil {
 		return err
 	}
@@ -182,6 +189,62 @@ func (s *Store) UpdatePageMeta(ctx context.Context, q Querier, id string, folder
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) UpdatePageFilename(ctx context.Context, q Querier, id, filename string, now int64) error {
+	res, err := q.ExecContext(ctx,
+		`UPDATE pages SET filename = ?, updated_at = ? WHERE id = ?`, filename, now, id)
+	if err != nil {
+		if IsUniqueViolation(err) {
+			return ErrConflict
+		}
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SearchPagesInTree 在指定目录子树内按文件名/标题/正文做 LIKE 搜索，
+// 只返回元数据，不返回正文。可见性不参与过滤：调用方拿到的
+// 是 token 自己 root 子树内的全部页面。
+func (s *Store) SearchPagesInTree(ctx context.Context, q Querier, rootID int64, pattern string, limit int) ([]PageMeta, error) {
+	const tree = `WITH RECURSIVE tree(id, depth) AS (
+		SELECT id, 0 FROM folders WHERE id = ?
+		UNION ALL
+		SELECT f.id, t.depth + 1 FROM folders f JOIN tree t ON f.parent_id = t.id AND f.id <> t.id
+		WHERE t.depth < 64
+	)`
+	rows, err := q.QueryContext(ctx,
+		tree+` SELECT p.id, p.folder_id, p.filename, p.title, p.size, p.sha256,
+		              p.sort, p.source, p.created_at, p.updated_at
+		       FROM pages p JOIN tree t ON p.folder_id = t.id
+		       WHERE p.filename LIKE ? ESCAPE '\'
+		          OR p.title LIKE ? ESCAPE '\'
+		          OR p.body_text LIKE ? ESCAPE '\'
+		       ORDER BY p.updated_at DESC
+		       LIMIT ?`,
+		rootID, pattern, pattern, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []PageMeta
+	for rows.Next() {
+		var p PageMeta
+		if err := rows.Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size,
+			&p.SHA256, &p.Sort, &p.Source, &p.CreatedAt, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) DeletePage(ctx context.Context, q Querier, id string) error {

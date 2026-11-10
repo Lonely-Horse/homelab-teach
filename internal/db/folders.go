@@ -13,11 +13,12 @@ type Folder struct {
 	Name     string
 	IsPublic *int
 	Sort     int64
+	Source   string
 }
 
 func (s *Store) Folders(ctx context.Context, q Querier) ([]Folder, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT id, parent_id, name, is_public, sort FROM folders ORDER BY sort ASC, id ASC`)
+		`SELECT id, parent_id, name, is_public, sort, source FROM folders ORDER BY sort ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -27,7 +28,7 @@ func (s *Store) Folders(ctx context.Context, q Querier) ([]Folder, error) {
 	for rows.Next() {
 		var f Folder
 		var pub sql.NullInt64
-		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &pub, &f.Sort); err != nil {
+		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &pub, &f.Sort, &f.Source); err != nil {
 			return nil, err
 		}
 		if pub.Valid {
@@ -43,8 +44,8 @@ func (s *Store) Folder(ctx context.Context, q Querier, id int64) (*Folder, error
 	var f Folder
 	var pub sql.NullInt64
 	err := q.QueryRowContext(ctx,
-		`SELECT id, parent_id, name, is_public, sort FROM folders WHERE id = ?`, id).
-		Scan(&f.ID, &f.ParentID, &f.Name, &pub, &f.Sort)
+		`SELECT id, parent_id, name, is_public, sort, source FROM folders WHERE id = ?`, id).
+		Scan(&f.ID, &f.ParentID, &f.Name, &pub, &f.Sort, &f.Source)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -69,7 +70,7 @@ func (s *Store) CreateFolder(ctx context.Context, q Querier, parentID int64, nam
 		}
 		return nil, err
 	}
-	return &Folder{ID: id, ParentID: parentID, Name: name, IsPublic: nil, Sort: 0}, nil
+	return &Folder{ID: id, ParentID: parentID, Name: name, IsPublic: nil, Sort: 0, Source: SourceAdmin}, nil
 }
 
 func (s *Store) UpdateFolder(ctx context.Context, q Querier, f *Folder) error {
@@ -113,7 +114,7 @@ func (s *Store) DeleteFolderTree(ctx context.Context, id int64) (folders, pages 
 		SELECT id, 0 FROM folders WHERE id = ?
 		UNION ALL
 		SELECT f.id, t.depth + 1
-		FROM folders f JOIN tree t ON f.parent_id = t.id
+		FROM folders f JOIN tree t ON f.parent_id = t.id AND f.id <> t.id
 		WHERE t.depth < 64
 	)`
 	rows, err := tx.QueryContext(ctx, tree+` SELECT id FROM tree ORDER BY depth DESC`, id)
@@ -170,6 +171,22 @@ func (s *Store) FolderItemCount(ctx context.Context, q Querier, id int64) (folde
 		return 0, 0, err
 	}
 	return folders, pages, nil
+}
+
+// SubtreeAdminPageCount 统计目录及其后代里 source != 'mcp' 的课件数。
+// 改可见性前用它挡住“把人工内容一起公开”的操作。
+func (s *Store) SubtreeAdminPageCount(ctx context.Context, q Querier, id int64) (int, error) {
+	const tree = `WITH RECURSIVE tree(id, depth) AS (
+		SELECT id, 0 FROM folders WHERE id = ?
+		UNION ALL
+		SELECT f.id, t.depth + 1 FROM folders f JOIN tree t ON f.parent_id = t.id AND f.id <> t.id
+		WHERE t.depth < 64
+	)`
+	var n int
+	err := q.QueryRowContext(ctx,
+		tree+` SELECT COUNT(*) FROM pages p JOIN tree t ON p.folder_id = t.id WHERE p.source <> ?`,
+		id, SourceMCP).Scan(&n)
+	return n, err
 }
 
 // EffectivePublic 按文档的三态继承算法解析文件夹可见性。

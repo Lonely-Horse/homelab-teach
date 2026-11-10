@@ -162,7 +162,7 @@ func (s *Server) importOne(ctx context.Context, tx *sql.Tx, targetID int64, rawP
 		return nil
 	}
 
-	folderID, err := s.ensureFolders(ctx, tx, targetID, segs[:len(segs)-1], &res.FoldersCreated)
+	folderID, err := s.ensureFolders(ctx, tx, targetID, segs[:len(segs)-1], &res.FoldersCreated, db.SourceAdmin, nil)
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func (s *Server) importOne(ctx context.Context, tx *sql.Tx, targetID int64, rawP
 		sort = int64(lesson) * 1000
 	}
 
-	status, _, err := s.ingestPage(ctx, tx, folderID, filename, raw, prep, sort)
+	status, _, err := s.ingestPage(ctx, tx, folderID, filename, raw, prep, sort, db.SourceAdmin)
 	if err != nil {
 		return err
 	}
@@ -187,7 +187,7 @@ func (s *Server) importOne(ctx context.Context, tx *sql.Tx, targetID int64, rawP
 	return nil
 }
 
-func (s *Server) ensureFolders(ctx context.Context, q db.Querier, base int64, segs []string, created *[]string) (int64, error) {
+func (s *Server) ensureFolders(ctx context.Context, q db.Querier, base int64, segs []string, created *[]string, source string, isPublic *int) (int64, error) {
 	cur := base
 	prefix := ""
 	for _, name := range segs {
@@ -205,9 +205,13 @@ func (s *Server) ensureFolders(ctx context.Context, q db.Querier, base int64, se
 		if !errors.Is(err, sql.ErrNoRows) {
 			return 0, err
 		}
+		var pub any
+		if isPublic != nil {
+			pub = *isPublic
+		}
 		err = q.QueryRowContext(ctx,
-			`INSERT INTO folders(parent_id, name, is_public, sort) VALUES (?, ?, NULL, 0) RETURNING id`,
-			cur, name).Scan(&id)
+			`INSERT INTO folders(parent_id, name, is_public, sort, source) VALUES (?, ?, ?, 0, ?) RETURNING id`,
+			cur, name, pub, source).Scan(&id)
 		if err != nil {
 			return 0, err
 		}

@@ -22,20 +22,20 @@ import (
 // 要求：密码 >= 20 位随机串，或 iters >= 1,000,000。
 // ---------------------------------------------------------------------------
 const (
-	adminSalt  = ""
-	adminHash  = ""
+	adminSalt  = "gMwoRsYQ4qqwfraYhk14qj1BCdsA7TTHz3Q5ycA6u1Q="
+	adminHash  = "jgloESm5fTHi5S9lHVCMpwu1viAAjNJ7oOJc3x0DCIU="
 	adminIters = 600000
-	pwdSecret  = ""
+	pwdSecret  = "/vFEeUOAo9HWnM3MNk1Sr4rZmdeC/yny6KEut0sJhwg="
 
 	// 站点域名：部署前改这里，重新编译。
 	// 单域名部署：课件与后台同源，课件里的 JS 能带会话调用 /admin/api/*，
 	// 只应上传自己信任的 HTML。
-	siteOrigin = "https://example.com"
+	siteOrigin = "https://teach.lonelyhorse.top"
 )
 
 // Config 是进程启动所需的全部配置。
 type Config struct {
-	Addr    string // 监听地址，默认 127.0.0.1:8080
+	Addr    string // 监听地址，默认 127.0.0.1:4399
 	Origin  string // 站点地址，例如 https://teach.lonelyhorse.top
 	DBPath  string // SQLite 文件路径
 	DevMode bool   // 开发模式：cookie 不设 Secure

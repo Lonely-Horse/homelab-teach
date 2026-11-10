@@ -1,13 +1,23 @@
 services:
   homelab-teach:
     build: .
-    image: homelab-teach:latest
+    image: 100.64.0.4:5000/homelab-teach:latest
     container_name: homelab-teach
     restart: unless-stopped
     ports:
-      - "${BIND_IP:-127.0.0.1}:8080:8080"
+      # 默认发布到 mp9 的 Tailscale 地址；本机跑用 BIND_IP=127.0.0.1，禁止 0.0.0.0
+      - "${BIND_IP:-100.64.0.1}:4399:4399"
     volumes:
       - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:4399/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 15s
     security_opt:
       - "no-new-privileges:true"
     cap_drop:

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -98,7 +99,7 @@ func (s *Server) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, meta, err := s.ingestPage(ctx, s.store.DB, folderID, hdr.Filename, raw, prep, 0)
+	status, meta, err := s.ingestPage(ctx, s.store.DB, folderID, hdr.Filename, raw, prep, 0, db.SourceAdmin)
 	if err != nil {
 		s.internal(w, "写入课件失败", err)
 		return
@@ -304,19 +305,25 @@ func (s *Server) previewURL(p *db.PageMeta) (string, int64) {
 	return link, exp
 }
 
-func (s *Server) ingestPage(ctx context.Context, q db.Querier, folderID int64, filename string, raw []byte, prep *preparedPage, sort int64) (string, *db.PageMeta, error) {
+func (s *Server) ingestPage(ctx context.Context, q db.Querier, folderID int64, filename string, raw []byte, prep *preparedPage, sort int64, source string) (string, *db.PageMeta, error) {
 	existing, err := s.store.PageByFolderFilename(ctx, q, folderID, filename)
 	if err == nil {
 		if existing.SHA256 == prep.SHA {
 			return "skipped", existing, nil
 		}
+		// MCP 只能覆盖自己写的课件；admin 的课件必须由人先删或改名。
+		// admin 覆盖 MCP 课件是允许的，覆盖后 source 变成 admin。
+		if source == db.SourceMCP && existing.Source != db.SourceMCP {
+			return "", nil, fmt.Errorf("page %q already exists and was uploaded by %s; refusing to overwrite (use another filename)", existing.Filename, existing.Source)
+		}
 		now := time.Now().Unix()
-		if err := s.store.UpdatePageContent(ctx, q, existing.ID, prep.Title, raw, prep.Body, prep.Size, prep.SHA, now); err != nil {
+		if err := s.store.UpdatePageContent(ctx, q, existing.ID, prep.Title, raw, prep.Body, prep.Size, prep.SHA, source, now); err != nil {
 			return "", nil, err
 		}
 		existing.Title = prep.Title
 		existing.Size = prep.Size
 		existing.SHA256 = prep.SHA
+		existing.Source = source
 		existing.UpdatedAt = now
 		return "updated", existing, nil
 	}
@@ -346,6 +353,7 @@ func (s *Server) ingestPage(ctx context.Context, q db.Querier, folderID int64, f
 			Size:      prep.Size,
 			SHA256:    prep.SHA,
 			Sort:      sort,
+			Source:    source,
 			CreatedAt: now,
 			UpdatedAt: now,
 		},

@@ -17,21 +17,26 @@ import (
 )
 
 type Server struct {
-	cfg   *config.Config
-	store *db.Store
-	auth  *auth.Manager
-	web   fs.FS
-	log   *slog.Logger
+	cfg        *config.Config
+	store      *db.Store
+	auth       *auth.Manager
+	web        fs.FS
+	log        *slog.Logger
+	mcp        *mcpEndpoint
+	mcpLimiter *mcpRateLimiter
 }
 
 func New(cfg *config.Config, store *db.Store, webFS fs.FS, logger *slog.Logger) *Server {
-	return &Server{
-		cfg:   cfg,
-		store: store,
-		auth:  auth.New(store, cfg),
-		web:   webFS,
-		log:   logger,
+	s := &Server{
+		cfg:        cfg,
+		store:      store,
+		auth:       auth.New(store, cfg),
+		web:        webFS,
+		log:        logger,
+		mcpLimiter: newMCPRateLimiter(),
 	}
+	s.mcp = newMCPEndpoint(s)
+	return s
 }
 
 type sessionKey struct{}
@@ -65,8 +70,20 @@ func (s *Server) Handler() http.Handler {
 				"ip", clientIP(r),
 			)
 		}()
+		if s.mcp != nil && isMCPPath(r.URL.Path) {
+			// MCP 的 SSE 连接会长期挂起；只对这条轨道清掉 60s 写超时。
+			// 人类路由仍由 http.Server 的 WriteTimeout 兜底。
+			s.setAppHeaders(sw)
+			_ = http.NewResponseController(sw).SetWriteDeadline(time.Time{})
+			s.mcp.handler.ServeHTTP(sw, r)
+			return
+		}
 		s.guard(http.HandlerFunc(s.route)).ServeHTTP(sw, r)
 	})
+}
+
+func isMCPPath(p string) bool {
+	return p == "/mcp" || strings.HasPrefix(p, "/mcp/") || p == "/sse" || strings.HasPrefix(p, "/sse/")
 }
 
 func (s *Server) guard(next http.Handler) http.Handler {
@@ -323,6 +340,17 @@ type statusWriter struct {
 	http.ResponseWriter
 	status int
 }
+
+// Flush 让 SSE 能逐条把事件推给客户端；包装器不实现它会静默降级成缓冲。
+func (w *statusWriter) Flush() {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap 让 http.ResponseController 能穿透到真实的 ResponseWriter 设置写超时。
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *statusWriter) WriteHeader(code int) {
 	if w.status == 0 {
