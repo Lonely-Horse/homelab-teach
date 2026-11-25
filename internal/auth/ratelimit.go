@@ -6,9 +6,11 @@ import (
 )
 
 const (
+	// 单 IP 连续 5 次失败锁 15 分钟，这是防爆破的主闸；
+	// 全局配额只用来挡住“有人打满配额把主人锁在门外”，所以放宽到 1200/分钟。
 	maxFailures  = 5
 	lockDuration = 15 * time.Minute
-	globalLimit  = 60
+	globalLimit  = 1200
 	globalWindow = time.Minute
 	maxIPEntries = 1000
 )

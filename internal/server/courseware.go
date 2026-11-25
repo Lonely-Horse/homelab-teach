@@ -57,6 +57,13 @@ func (s *Server) serveCourseware(w http.ResponseWriter, r *http.Request) {
 		}
 		allowed = db.EffectivePublic(byID, folderID)
 	}
+	// 私有课件：带管理员会话也能读。后台的「预览」以外，公开外壳里
+	// 内联阅读私有课件也走这条；信任边界和 /admin/preview 完全一致。
+	if !allowed {
+		if _, ok := s.auth.Authenticate(w, r); ok {
+			allowed = true
+		}
+	}
 	if !allowed {
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -73,13 +80,16 @@ func (s *Server) serveCourseware(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 注入答题运行时；Content-Length 必须按注入后的长度算，
+	// 否则浏览器会截断页面或等待多余字节。
+	out := injectPageMeta(p.HTML, p.ID, p.FolderID, p.Filename)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(p.HTML)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write(p.HTML)
+	_, _ = w.Write(out)
 }
 
 func (s *Server) sign(folderID int64, filename string, exp int64) string {

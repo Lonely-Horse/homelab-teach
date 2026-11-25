@@ -70,6 +70,14 @@
           <input id="importInput" type="file" webkitdirectory multiple accept=".html,.htm" hidden>
         </div>
         <div id="pagesNotice" class="notice hidden"></div>
+        <div id="revisionPanel" class="revision-panel" hidden>
+          <div class="revision-head">
+            <strong id="revisionTitle">历史版本</strong>
+            <span id="revisionHint" class="course-hint">每份课件保留最近 3 版；回滚本身也会存一版。</span>
+            <button id="revisionClose" class="icon-btn" type="button" aria-label="关闭版本列表">×</button>
+          </div>
+          <ul id="revisionList" class="revision-list"></ul>
+        </div>
         <div id="pagesList" class="list"></div>
       </div>
     </div>
@@ -106,6 +114,8 @@
         <p class="muted">使用 <span class="mono">VACUUM INTO</span> 生成一致性快照，文件位于数据目录的 <span class="mono">backups/</span>。</p>
         <div id="backupNotice" class="notice hidden"></div>
         <button id="backupBtn" class="btn primary" type="button">立即备份</button>
+        <a id="exportLink" class="btn" href="/admin/api/export" download>导出学习数据（JSON）</a>
+        <p class="muted" style="margin-top:10px">自动备份每天一份，保留 7 天，文件名以 <span class="mono">auto-</span> 开头。</p>
       </div>
     </div>
   </section>

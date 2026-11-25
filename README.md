@@ -9,7 +9,7 @@
 
 定位：个人 / 单管理员的学习课件站，不是多租户 SaaS。优先可读、可维护、可回滚，不追求云原生全家桶。
 
-当前状态：本地已跑通；Docker 镜像已在本机构建，并以 UID 1000 用临时数据卷做过容器冒烟（healthz 200）；MCP 端点、令牌限流、`pages.source` 覆盖保护已在真实服务上实测；10 个 MCP 工具用 `/` 根 token 做过「上传 → 改名 → 移动 → 检索 → 改可见性 → 删除」整链路冒烟；按单用户、低并发设计，未做多用户与公网压测。
+当前状态：本地已跑通；Docker 镜像已在本机构建，并以 UID 1000 用临时数据卷做过容器冒烟（healthz 200）；MCP 端点、令牌限流、`pages.source` 覆盖保护已在真实服务上实测；MCP 工具（19 个）用 `/` 根 token 做过「上传 → 改名 → 移动 → 检索 → 改可见性 → 删除」整链路冒烟；学习回收（答题上报、错题聚合、工具栏提示、读正文审计）已完成 M2；课程状态（MISSION / 说明 / 学习记录 / 上次学到）已完成 M3；课件版本、搜索覆盖题目、学习数据导出与每日自动备份已完成 M4，按单用户、低并发设计，未做多用户与公网压测。
 
 设计依据是两份本地文档：`homelab-teach 需求文档.md` 与 `homelab-teach 接口文档.md`（v1.0）。实现过程中有三处接口扩展和一处部署调整，另加了一条 MCP 通道（官方文档里没有），见 [§9](#9-与接口文档的差异)。
 
@@ -24,6 +24,11 @@
 - 课件列表、标题与正文全文搜索（LIKE，不是 FTS5）
 - 单文件 HTML 课件直接渲染，支持内联 `<script>` 与样式（导入会忽略 css/js/图片等非 HTML 文件，课件请把资源全部内联）
 - 私有课件默认 404；后台生成的签名 URL 可在 5 分钟内打开
+- 登录后打开课件，工具栏会显示所属课程（有 MISSION 才有）和「上次学到 XXX」，点一下跳回（跨设备）
+- `/guide` 可以直接看《课件写作规范》全文（不需要 MCP 客户端）
+- 课程状态在**课件页**：工具栏的「课程 · 数据结构」按钮从右侧滑出抽屉，**先读后改**（MISSION / 说明 / 上次学到 / 学习记录），不挤压课件、不跳页；抽屉里点「编辑」才出输入框
+- 没有 MISSION 也有面板：课件所属的最上层普通目录算「隐式课程」，写一句 MISSION 就变成正式课程根（AI 才读得到）
+- 阅读一律在**同一个标签页的内联视图**里（课件 iframe + 上一课/下一课 + 错题提示），不会新开标签；登录后连私有课件也能这样读
 
 **管理侧（单管理员）**
 
@@ -32,13 +37,20 @@
 - 站点页面：首页与个人页的标题/正文编辑
 - 会话：查看活跃会话、踢掉单个或全部其他会话
 - 备份：一键 `VACUUM INTO` 生成一致性快照
+- 学习回收（登录后才有）：答题记录、按天去重的打开记录、课件工具栏「本课 N 道错题」提示（只列最近一次答错的题，题干是作答当时的快照）
+- 课件版本：每次覆盖上传前自动存一版，每份留最近 3 版，后台可看版本、可回滚（回滚本身也存一版，可逆）
+- 数据导出：后台一键导出 JSON（课程状态、学习记录、答题记录、课件元数据，不含 HTML）；每天自动备份一份，保留 7 天，权限 0600
+- 只做内容管理：树、上传/改名/移动、可见性、删除、版本回滚。课程状态不在这里（在课件页顶部）
+- 课件列表里的「阅读」在同一标签页打开内联视图（不再新开标签）
+- 删除目录的确认里会写「含 N 条学习记录」（学习记录跟着目录一起删）
 
 **AI 侧（MCP，可选）**
 
 - 客户端用 scoped Bearer token 连接 `/mcp`（或老客户端的 `/sse`），不需要管理员密码
-- 能做的：列目录、确保目录存在、上传/批量上传 `.html`、列课件元数据、全子树检索、删除/改名/移动 **自己写的** 课件、改 **自己建的** 目录可见性
-- 不能做的：读课件正文、改/删/移 `source=admin` 的课件、改 admin 目录的可见性、碰 token 根目录之外的内容
-- 新目录默认显式私有；`admin` 课件对 AI 只读；按 token 限速与每日配额
+- 能做的：列目录、确保目录存在、上传/批量上传 `.html`、列课件元数据、全子树检索、删除/改名/移动 **自己写的** 课件、改 **自己建的** 目录可见性；带 `lessons:content` 的 token 可以读课件纯文本正文（每次调用写审计），任何 token 都能读错题列表
+- 不能做的：拿不到 HTML 源码、改 admin 目录的可见性、碰 token 根目录之外的内容；**子目录 token** 还动不了你上传的 `source=admin` 课件（站点根 token 可以，见下）
+- 新目录默认显式私有；按 token 限速与每日配额
+- **两条 AI 轨道**：`root=/` 的 token 是「第二管理员」，能改/删/移包括你手写在内的任何课件（覆盖留版本、删除先归档）；子目录 token 只能管自己上传的
 
 **交互特点**
 
@@ -53,7 +65,7 @@
 
 三条路，按场景选一条，都不用改代码：
 
-**A. 本机跑起来（30 秒，仓库里凭证已填）**
+**A. 本机跑起来（首次先跑一次 `go run . -hash` 生成凭证）**
 
 ```bash
 cd ~/go_learn/homelab-teach
@@ -63,7 +75,7 @@ go run . -dev
 - 外壳：<http://localhost:4399/>　后台：<http://localhost:4399/admin/>
 - 健康检查：`curl -s http://localhost:4399/healthz`
 - 数据落在 `./data/app.db`，Ctrl+C 停止
-- 换过密码或第一次部署，先做 [2.2](#22-生成管理员凭证只需一次)
+- 第一次 clone、换过密码、重新部署，都先做 [2.2](#22-生成管理员凭证只需一次)（仓库里没有凭证，没生成会直接拒绝启动）
 
 **B. Docker 常态部署（ser7 构建 → mp9 运行）**
 
@@ -94,10 +106,10 @@ docker compose exec homelab-teach ./homelab-teach \
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://100.64.0.1:4399/healthz   # 1. 200
-sqlite3 data/app.db 'PRAGMA user_version;'                                # 2. 期望 4（没装 sqlite3 可跳过）
+sqlite3 data/app.db 'PRAGMA user_version;'                                # 2. 期望 7（没装 sqlite3 可跳过）
 docker compose exec homelab-teach ./homelab-teach -db /data/app.db -mcp-token-list
-# 3. 新 token 的 SCOPES 列是 6 个；老 token 只有 4 个，需要重建
-# 4. 让客户端 tools/list，应看到 10 个工具
+# 3. 新 token 的 SCOPES 列是 7 个；老 token 只有 4~6 个，需要重建
+# 4. 让客户端 tools/list，应看到 19 个工具
 ```
 
 ### 2.1 环境要求
@@ -107,18 +119,24 @@ docker compose exec homelab-teach ./homelab-teach -db /data/app.db -mcp-token-li
 
 ### 2.2 生成管理员凭证（只需一次）
 
-凭证硬编码在 `internal/config/config.go`，不经过数据库、不经过任何路由。
+凭证不写进源码，也不进版本库。`-hash` 会把 `adminSalt` / `adminHash` / `pwdSecret`
+写进 `internal/config/secrets.local.go`（权限 0600，已被 `.gitignore` 忽略），
+再用它的 `init()` 覆盖 `secrets.go` 里的空值。
 
 ```bash
 cd ~/go_learn/homelab-teach
 go run . -hash
 ```
 
-输入密码后，把输出的 `const` 块粘贴进 `internal/config/config.go`，替换原来的 `adminSalt` / `adminHash` / `adminIters` / `pwdSecret`。
+输入密码后文件立即生成，**不需要手工粘贴任何东西**。重复运行会先把旧文件备份成
+`secrets.local.go.bak-<时间>`（同样被忽略），密码打错时还能切回去。
 
-建议：密码 ≥ 20 位随机串，或把 `adminIters` 提到 ≥ 1,000,000。`salt/hash` 会随源码进入版本库，安全性完全依赖密码强度与迭代次数。
+- 没有 `secrets.local.go` 时程序不会带空凭证启动，直接报「管理员凭证未配置」。
+- 迭代次数只有一处定义：`internal/config/secrets.go` 的 `adminIters`（默认 600000）。生成 hash 和登录校验用的是同一个值，不会出现“生成 60 万、校验 100 万”对不上的情况；想提高就改这一处，再跑一次 `-hash`。
+- `secrets.local.go` 不要提交、不要贴进聊天或 issue。
+- 改了凭证要重新编译（Docker 部署要重新 `build`）；旧会话的密码指纹对不上，下次请求即失效，需要重新登录。
 
-> 当前仓库里的凭证已经填好；只有换密码或重新部署时才需要再跑一次。
+> 换密码、重新部署、或者 clone 了新副本，都要先跑一次。
 
 ### 2.3 本地运行
 
@@ -126,7 +144,8 @@ go run . -hash
 go run . -dev
 ```
 
-`-dev` 做两件事：把站点 Origin 设为 `http://localhost:<addr 的端口>`（默认 `http://localhost:4399`），并关闭 cookie 的 `Secure`。
+`-local`（或旧写法 `-dev`）只做一件事：**关掉 cookie 的 `Secure`**，让 `http://` 也能登录。
+站点域名不写进配置——所有链接都是相对路径，绝对地址（只有 MCP 工具返回的 `url`）从请求的 `Host` / `X-Forwarded-Host` 推出来。
 
 打开：
 
@@ -140,7 +159,7 @@ go run . -dev
 go run . -dev -addr 127.0.0.1:18080
 ```
 
-换端口后 Origin 会跟着变成 `http://localhost:18080`，不用改代码。
+换端口不用改任何配置，链接都是相对的。
 
 ### 2.4 Docker 部署
 
@@ -279,7 +298,7 @@ server {
 
 如果站点前面还有 Cloudflare 且开了橙云，SSE 可能被边缘节点缓冲或超时；MCP 这条域名建议灰云（DNS only），或者让它直连 VPS。
 
-建议传 `Host`（或 `X-Forwarded-Host`）：登录与写操作的 Origin 校验会拿它和请求的 `Origin` 对比；反代改写 Host 时，`siteOrigin` 仍可作为兜底。
+建议传 `Host`（或 `X-Forwarded-Host`）：写操作的 Origin 校验会把它和请求的 `Origin` 对比；MCP 工具返回的绝对链接也从这里推（不传就只能靠容器内地址）。
 
 `Authorization` 头默认会被透传，不要用 `proxy_set_header Authorization ...` 覆盖它；MCP token 就靠这个头。
 
@@ -291,11 +310,23 @@ MCP 是给 AI 客户端用的第二条写入通道：它只认 Bearer token，�
 # 本地先编译出二进制（或把下面的 ./homelab-teach 换成 go run .）
 go build -o homelab-teach .
 
-# 创建 token（明文只打印一次）
+# 一条命令拿到「第二管理员」token：root=/、全部权限、永不过期
+./homelab-teach -db ./data/app.db -mcp-token-admin admin-ai
+
+# 或者自己挑 scopes（写 all = 全部 7 个，含读正文）
 ./homelab-teach -db ./data/app.db -mcp-token-create rikkahub
 
 # 默认 root 是私有目录 AI-Inbox；指定其它根目录也行，不存在会自动建
 ./homelab-teach -db ./data/app.db -mcp-token-create dsh -mcp-token-root 课程/Go
+
+# 读正文要单独建一个 token：lessons:content 有 30 天有效期上限
+./homelab-teach -db ./data/app.db -mcp-token-create reader \
+  -mcp-token-scopes 'folders:read,lessons:read,lessons:content' -mcp-token-days 30
+
+# 把 AI 当「第二个管理员」：root=/ + 全量 scope（可以用 -mcp-token-days 0 永不过期）
+./homelab-teach -db ./data/app.db -mcp-token-create admin-ai \
+  -mcp-token-root / -mcp-token-days 0 \
+  -mcp-token-scopes 'folders:read,folders:create,folders:write,lessons:read,lessons:write,lessons:manage'
 
 # 查看 / 撤销
 ./homelab-teach -db ./data/app.db -mcp-token-list
@@ -321,22 +352,30 @@ docker compose exec homelab-teach ./homelab-teach -db /data/app.db -mcp-token-li
 
 Token 的语义：
 
-- `scopes` 六个：`folders:read`、`folders:create`、`folders:write`、`lessons:read`、`lessons:write`、`lessons:manage`
+- `scopes` 七个：`folders:read`、`folders:create`、`folders:write`、`lessons:read`、`lessons:write`、`lessons:manage`、`lessons:content`
 - `folders:write` 只允许改 **MCP 自己建的目录** 的可见性；`lessons:manage` 允许删除/改名/移动 **`source=mcp`** 的课件
+- `lessons:content` 是读课件纯文本正文（`get_lesson`）的独立 scope，有效期**上限 30 天**（创建时校验，超过直接报错）；每次调用写一条 `mcp_audit` 记录，启动时清理 90 天前的旧记录
+- `get_lesson` 只返回**静态 HTML 里的文字**：`<script>` / `<style>` 会被剥掉。如果课件是用 JS 渲染正文的，返回的 `body_text` 会很少，响应里带 `note` 说明；题目内容请用 `list_quiz_mistakes`
 - `root_folder_id`：所有路径都相对这个根目录，越界路径（`..`、绝对路径）直接拒绝
-- 有 `expires_at`，到期自动失效；撤销后立即 401
+- 有 `expires_at`，到期自动失效；撤销后立即 401。`-mcp-token-days 0` 可建永不过期的 token（读正文的仍强制 ≤30 天）
+- 列表带 `LAST USED` 列：每个 token 最近被调用的时间，用来发现“不是我发起的请求”
 - 新建目录默认**显式私有**（`is_public=0`，不继承父级）；要让 AI 传的课件公开展示，用 `set_folder_visibility` 改成 `public`，或由你手动改
 - 上传时路径不存在会**自动建**（需要 `folders:create`），建的目录会出现在返回的 `created_folders` 里；目录已存在时只要求 `lessons:write`
-- 同名课件：只能覆盖 `source=mcp`（AI 自己写的）；撞上 `source=admin` 的课件会直接报错，需要你删掉或改名后它才能写
+- 同名课件：子目录 token 只能覆盖 `source=mcp`（AI 自己写的）；站点根 token 可以覆盖任何课件（旧内容进 `page_revisions`）
+- **root=`/` 的 token 就是第二个管理员**：整站增删改查，包括你上传的课件。仍然有两条它越不过去的线——没有「删目录」的工具、改不了你建的目录的可见性（公开发布保留给人）
+- **删除前自动归档**：`delete_lesson`（以及后台删课件、递归删目录）会先把正文写到 `data/trash/`，再删库；归档失败就不删。归档保留 30 天，启动时清理。`delete_lesson` 的返回里带 `archived_to`
+- **覆盖不用额外备份**：覆盖上传前的内容已经进 `page_revisions`（每份留 3 版），所以只有「删除」需要回收站
 - 限速：每个 token 60 次/分钟（突发 30），每天请求体总量 1GiB，超限 429 + `Retry-After`
 
-可用工具（10 个）：
+可用工具（19 个）：
 
 | 工具 | scope | 作用 |
 |---|---|---|
 | `list_folders` | `folders:read` | 列出 token 根目录下的目录树 |
 | `list_lessons` | `lessons:read` | 列出某个目录的课件元数据（含 `source`） |
 | `search_lessons` | `lessons:read` | 在 token 根子树内按文件名/标题/正文检索，只返回元数据 |
+| `get_lesson` | `lessons:content` | 读一份课件的**纯文本正文**（无 HTML，≤200KB），每次调用写审计 |
+| `list_quiz_mistakes` | `lessons:read` | 待重做错题：按「课件 + 题」聚合，最近一次答错的才出现 |
 | `ensure_folder` | `folders:create` | 创建目录（已存在则复用） |
 | `upload_lesson` | `lessons:write` | 上传单个 HTML |
 | `upload_lessons` | `lessons:write` | 批量上传 |
@@ -344,8 +383,18 @@ Token 的语义：
 | `rename_lesson` | `lessons:manage` | 同目录改名（仅 `source=mcp`） |
 | `move_lesson` | `lessons:manage` | 移动到另一目录（仅 `source=mcp`） |
 | `set_folder_visibility` | `folders:write` | 改目录可见性（仅 MCP 建的目录，且子树内没有 admin 课件） |
+| `get_course_meta` | `folders:read` | 读课程根：MISSION、说明（含 `notes_by`）、最近 5 条学习记录；不带打开记录 |
+| `set_course_meta` | `folders:write` | 改课程说明（传 `mission` 直接失败：MISSION 只能人在后台写） |
+| `append_learning_record` | `lessons:write` | 追加一条 `author=ai` 的学习记录（只追加，没有改/删工具） |
+| `list_learning_records` | `folders:read` | 按时间倒序列出学习记录，默认 20、上限 100 |
+| `get_lesson_guide` | `lessons:read` | 取《课件写作规范》全文（和 resource `teach://guide/lesson-format` 同一份） |
+| `list_lesson_revisions` | `lessons:read` | 列某份 `source=mcp` 课件的最近 3 个版本 |
+| `restore_lesson_revision` | `lessons:write` | 把 `source=mcp` 课件回滚到某一版（回滚前先存当前版本） |
 
-**AI 能改什么、不能改什么**：所有课件都能被 `list_lessons` / `search_lessons` 发现并检索到，返回里带 `source`。但只有 `source=mcp` 的课件能被覆盖、改名、移动、删除；`source=admin` 的课件对 MCP 是**只读**的。这条规则不看你当初用哪个 token 传的——同 root 下有 `lessons:manage` 的 token 都能管。
+**AI 能改什么、不能改什么**：所有课件都能被 `list_lessons` / `search_lessons` 发现并检索到，返回里带 `source`（最后写入者）。
+
+- **站点根 token（`-mcp-token-root /`）= 第二个管理员**：覆盖、改名、移动、删除都行，包括你上传的 `source=admin` 课件。安全感来自：覆盖前内容进 `page_revisions`（3 版）、删除前正文进 `data/trash/`。
+- **子目录 token**：只能管自己写的（`source=mcp`）；你上传的课件对它是只读的。
 
 **多文件课件怎么放**：一个目录里有多个 HTML 时，用 `upload_lessons` 一次调用传整批（`folder_path` + `files[]`）。整批在一个 SQLite 事务里写入：任何一篇校验失败、超限或写库出错，整批回滚，目录也不会留下。批内同名文件直接拒绝，不会让后一个静默覆盖前一个。上限 50 个文件、单篇 8MB、整批 32MB。
 
@@ -363,16 +412,37 @@ Token 的语义：
 |---|---|---|
 | `-addr` | `127.0.0.1:4399` | 监听地址 |
 | `-db` | `./data/app.db` | SQLite 文件路径 |
-| `-dev` | `false` | 开发模式：Origin 用 `http://localhost:<port>`，cookie 不设 `Secure` |
-| `-hash` | `false` | 生成管理员凭证常量后退出 |
+| `-local` | `false` | 本地模式：允许 http，cookie 不设 `Secure`。也可用环境变量 `TEACH_LOCAL=1` |
+| `-dev` | `false` | 等同 `-local`（兼容旧命令） |
+| `-origin` | 空 | 可选：站点地址（`https://teach.example.com`）。**生产必须 https**；留空则按请求头推导。也可用环境变量 `TEACH_ORIGIN` 注入 |
+| `-hash` | `false` | 生成管理员凭证并写入 `internal/config/secrets.local.go` 后退出 |
+| `-mcp-token-admin` | 空 | **一键管理员 token**（值为名称）：`root=/` + 全部 scope + 默认永不过期 |
 | `-mcp-token-create` | 空 | 创建 MCP token（值为名称），明文打印一次后退出 |
-| `-mcp-token-scopes` | 全部 6 个 scope | 逗号或空格分隔 |
+| `-mcp-token-scopes` | 6 个（不含读正文） | 逗号或空格分隔；写 `all` 等于全部 7 个 scope |
 | `-mcp-token-root` | `AI-Inbox` | token 根目录，相对站点根，不存在自动创建为私有 |
-| `-mcp-token-days` | `90` | token 有效天数 |
+| `-mcp-token-days` | 不填 | 不填时：普通 token 90 天、`-mcp-token-admin` 永不过期；`0` = 永不过期（含读正文时仅限 `root=/`） |
 | `-mcp-token-list` | `false` | 列出 token |
 | `-mcp-token-revoke` | 空 | 按 id 或唯一 id 前缀撤销 |
 
-域名不在参数里：生产值写死在 `internal/config/config.go` 的 `siteOrigin`，改完要重新编译/构建镜像。
+**域名不写进代码，边界交给反向代理/Docker。** 只有两种模式，外加一个可选域名：
+
+| 模式 | 怎么开 | cookie |
+|---|---|---|
+| 生产（默认） | 什么都不加 | 带 `Secure`（要求前面有 TLS） |
+| 本地 | `-local`（或 `TEACH_LOCAL=1`） | 不带 `Secure`（允许 http、局域网 IP） |
+
+站点地址 **`TEACH_ORIGIN`（可选）**：
+
+- 不填（推荐）：同源校验按请求的 `Host` / `X-Forwarded-Host` 判断，MCP 返回的链接也按请求头现算——换域名、换端口都不用动配置。
+- 填了：钉死这个地址做同源兜底 + MCP 绝对链接，**生产必须是 `https://`**，写 `http://` 会拒绝启动（除非同时 `-local`）。
+
+Docker 里不用改 `command`：
+
+```yaml
+environment:
+  - TEACH_ORIGIN=https://teach.lonelyhorse.top   # 可选，想钉死就写
+  # - TEACH_LOCAL=1                              # 本地调试
+```
 
 ---
 
@@ -383,11 +453,19 @@ Token 的语义：
 ├── main.go                    启动、flag 解析、-hash、优雅关闭
 ├── internal/
 │   ├── config/
-│   │   └── config.go          凭证常量、siteOrigin、flag 校验、PBKDF2 生成
+│   │   ├── config.go          站点域名、flag 校验、凭证解码、-hash 的生成逻辑
+│   │   ├── secrets.go         凭证变量声明 + adminIters（进版本库，值为空）
+│   │   └── secrets.local.go   真实凭证（-hash 生成，已被 .gitignore 忽略）
 │   ├── db/
-│   │   ├── db.go              打开 SQLite、PRAGMA、按版本迁移（v1 建站、v2 mcp_tokens、v3 pages.source、v4 folders.source）
+│   │   ├── db.go              打开 SQLite、PRAGMA、按版本迁移（v1 建站、v2 mcp_tokens、v3 pages.source、v4 folders.source、v5 答题/打开/审计）
 │   │   ├── folders.go         文件夹 CRUD、递归删除、可见性继承算法
 │   │   ├── pages.go           课件 CRUD、搜索候选、按 SHA 去重
+│   │   ├── quiz.go            答题记录写入、错题聚合（最近一次为准）+ 子树过滤
+│   │   ├── views.go           打开记录（同一天同课件 upsert）
+│   │   ├── audit.go           读正文审计写入 / 90 天清理
+│   │   ├── course.go          课程状态：课程根回溯、MISSION/说明、学习记录、上次打开
+│   │   ├── revisions.go       课件版本：快照、列表、修剪
+│   │   ├── export.go          导出四类学习数据
 │   │   ├── sessions.go        会话创建/续期/删除/列表
 │   │   ├── mcp_tokens.go      MCP token 存取、撤销、AI-Inbox 创建
 │   │   ├── site.go            首页/个人页读写
@@ -401,11 +479,18 @@ Token 的语义：
 │   └── server/
 │       ├── server.go          路由、中间件、安全头、Host/Origin/限流辅助
 │       ├── mcp.go             MCP 端点、Bearer 校验、路径解析
-│       ├── mcp_tools.go       MCP 十个工具的实现（读写/搜索/管理）
+│       ├── mcp_tools.go       MCP 十九个工具的实现（读写/搜索/管理/回收/课程状态/版本）
 │       ├── mcp_limit.go       MCP 按 token 的令牌桶 + 每日字节配额
 │       ├── public.go          公开树、列表、搜索、站点页面
 │       ├── courseware.go      /f/ 课件读取、签名 URL 校验
-│       ├── auth_handlers.go   登录/登出
+│       ├── courseware_runtime.go  答题运行时注入到课件 <head>
+│       ├── quiz.go            答题上报、打开记录 + 本课错题摘要 + 所属课程/上次学到
+│       ├── course.go          课程状态接口（GET/PUT courses、追加学习记录）
+│       ├── revisions.go       版本列表与回滚
+│       ├── export.go          GET /admin/api/export
+│       ├── guide.go           写作规范四层加载 + /guide 页面
+│       ├── quiz_limit.go      答题上报限流（会话 + 全站固定窗口）
+│       ├── auth_handlers.go   登录/登出、?next= 回跳（只认站内路径）
 │       ├── admin.go           /admin/api 路由分发、方法守卫
 │       ├── admin_folders.go   文件夹管理接口
 │       ├── admin_pages.go     课件上传/列表/修改/删除/预览
@@ -416,6 +501,15 @@ Token 的语义：
 │       ├── json.go            JSON 响应与错误格式
 │       ├── mcp_test.go        MCP 集成测试（SDK 客户端 + 临时 SQLite）
 │       ├── mcp_limit_test.go  令牌桶与每日配额单测
+│       ├── mcp_quiz_test.go   get_lesson 审计/scope、错题列表的子树隔离
+│       ├── quiz_test.go       答题上报、错题聚合、打开去重、限流、输入校验
+│       ├── quiz_limit_test.go 答题限流（固定窗口，假时钟）
+│       ├── course_test.go     课程根/继承/说明/学习记录/上次学到/删除级联
+│       ├── mcp_course_test.go 课程状态工具：MISSION 只读、scope、子树隔离
+│       ├── revisions_test.go  版本保留/回滚可逆、导出内容、备份权限、500 不泄露
+│       ├── mcp_guide_test.go  四层下发、MCP 版本工具、题干搜索
+│       ├── guide_test.go      规范精简版的长度与关键句
+│       ├── courseware_runtime_test.go  注入位置、无 head 兜底、script 转义、safeNext
 │       └── server_test.go     端到端集成测试（httptest + 临时 SQLite）
 ├── web/
 │   ├── index.html             公开外壳
@@ -442,9 +536,9 @@ Token 的语义：
 | `modernc.org/sqlite`（纯 Go） | 无 cgo，`CGO_ENABLED=0` 直接交叉编译 | 比 cgo 版慢一些，但单用户足够 |
 | SQLite + WAL + 单连接 | 单文件、备份简单、写入串行化 | 不适合高并发写入 |
 | 不用 FTS5 | 数据量小，`LIKE` 够用，少一个依赖 | 课件多了搜索会变慢 |
-| 无应用级后台任务 / 定时器 | 行为可预测，退出干净 | 备份、导入都在请求内同步完成 |
+| 只有一个后台任务：每日自动备份 | 备份不该依赖“记得点一下”；一个 goroutine + context 取消，退出仍干净 | 不再是“零后台任务”，多一个需要解释的生命周期 |
 | 原生前端 + `go:embed` | 无 Node、无构建链，改完直接编译 | 没有组件化，DOM 代码偏长 |
-| 单管理员 + 源码凭证 | 不需要用户表、注册、权限系统 | 换密码要重新编译 |
+| 单管理员 + 本地凭证文件 | 不需要用户表、注册、权限系统 | 换密码要跑一次 `-hash` 并重新编译 |
 | 官方 MCP Go SDK，而不是手写 JSON-RPC | 协议版本、SSE 分帧、会话管理由 SDK 维护 | 多一个依赖；传输细节受 SDK 约束 |
 | 单域名 | 部署简单，不用第二个证书 | 课件与后台同源，见 §7 |
 
@@ -489,6 +583,12 @@ pages(id, folder_id, filename, title, html, body_text, size, sha256, sort, sourc
 sessions(id, created_at, renewed_at, pwd_fp, ip, ua)
 site_pages(slug, title, body, updated_at)
 mcp_tokens(id, name, token_hash, prefix, scopes, root_folder_id, created_at, last_used_at, expires_at, revoked_at)
+quiz_attempts(id, page_id, qid, correct, answer, question, options, answer_index, ip, created_at)
+page_views(id, page_id, day, viewed_at)            -- UNIQUE(page_id, day)
+mcp_audit(id, token_id, tool, page_id, created_at)
+course_meta(folder_id, mission, notes, notes_by, updated_at)
+learning_records(id, folder_id, author, body, created_at)
+page_revisions(id, page_id, title, html, size, sha256, created_at)
 ```
 
 - 根文件夹固定 `id=1`、`name=_root`、`is_public=0`，不可删除/修改。
@@ -498,6 +598,13 @@ mcp_tokens(id, name, token_hash, prefix, scopes, root_folder_id, created_at, las
 - `folders.source` 记录目录创建者：`admin`（后台/批量导入/建站时的 `_root`）或 `mcp`（MCP 或 CLI 创建）。决定 AI 能否改它的可见性；v4 迁移时老目录全部记为 `admin`。
 - `body_text` 是去掉 `<script>`、`<style>`、注释和标签后的纯文本，只用于搜索与摘要，不参与渲染。
 - `mcp_tokens.token_hash` 是 token 明文的 sha256，库里不存明文；`prefix` 只用于后台/CLI 辨认；`root_folder_id` 外键指向允许操作的最上层目录。
+- `quiz_attempts` 一条 = 一次作答，只增不改；`qid` 是客户端按题干算的 FNV-1a 十六进制，`question / options / answer_index` 是**作答当时的快照**，课件后来改了也不影响历史；页面身份由服务端从 `folder_id + filename` 反查，不信客户端。
+- 错题聚合在查询时算：`ROW_NUMBER() OVER (PARTITION BY page_id, qid ORDER BY created_at DESC, id DESC)` 取最近一次，最近一次答错才算「待重做」；排序是「错得多优先，其次隔得久优先」。答对不删历史，只是从列表里消失。
+- `page_views` 同一天同一课件只有一行（`UNIQUE(page_id, day)` + upsert），只记「哪天打开过」，不记停留时长。
+- `mcp_audit` 目前只记 `get_lesson`（读正文），启动时删除 90 天前的记录 —— 程序里没有常驻定时器。
+- `course_meta.mission` 非空才算课程根：课程根是一个可判定的状态，不靠“表里有没有行”。`notes_by` 记说明最后由谁写（`human`/`ai`），后台据此标「来源是 AI」。
+- `learning_records` 只追加，绑定课程根，不绑定具体课件；删目录时随外键级联删除，删除确认里显示条数。
+- `page_revisions` 只存在覆盖上传之前的内容（每份留 3 版，`ON DELETE CASCADE`）。`body_text` 不存：回滚时用同一套规则重新提取，省一半体积。
 
 ### 5.3 可见性：三态继承
 
@@ -556,7 +663,7 @@ MCP 的管理动作（`delete_lesson` / `rename_lesson` / `move_lesson`）都走
 - 续期：每 24 小时续一次；7 天不活跃失效
 - 密码指纹：`hex(sha256(adminSalt字符串 + adminHash字符串))[:16]` 写进会话；换密码后旧会话自动失效
 - 登录限流：单 IP 连续失败 5 次锁 15 分钟；全局 60 次/分钟
-- 写操作 Origin 校验：优先看 `Sec-Fetch-Site`，没有则比较 Origin 与请求 Host / `X-Forwarded-Host` / `siteOrigin`
+- 写操作 Origin 校验：优先看 `Sec-Fetch-Site`，没有则比较 Origin 与请求 Host / `X-Forwarded-Host`（不写死域名）
 
 MCP 认证（与人类会话完全隔离）：
 
@@ -570,9 +677,12 @@ MCP 认证（与人类会话完全隔离）：
 ### 5.7 前端
 
 - `web/` 通过 `//go:embed web` 打进二进制，服务端不做模板渲染
-- 公开页与后台共用 `app.css`，支持亮/暗/跟随系统
+- 公开页与后台共用 `app.css`，亮/暗主题一次点击切换（首次进入跟随系统，之后按你的选择记住）
 - 后台无原生对话框：行内输入、拖拽移动、两段式删除
 - 预览用普通 `<a target="_blank">`，避免 `window.open` 被浏览器拦截
+- 答题运行时由服务端注入到每份课件的 `<head>`（`window.__teach`）：课件脚本只调 `__teach.report({...})`，不拼 URL、不拿 `folder_id`。注入失败（无 `<head>`）时兜底放到文档最前面
+- 外层工具栏的「本课 N 道错题」是纯文本渲染：题干里的 `<code>` 按字面显示，不执行 HTML（FR-4）
+- 未登录时课件上报拿到 401，会 `postMessage` 给外层，只提示一次「未登录，本次答题不记录」并给出带 `next=` 的登录链接
 
 ### 5.8 备份与退出
 
@@ -586,7 +696,7 @@ MCP 认证（与人类会话完全隔离）：
 
 - DSN 固化三个 PRAGMA：`journal_mode=WAL`、`foreign_keys=1`、`busy_timeout=5000`
 - `SetMaxOpenConns(1)`：单连接串行化，避免 SQLite 写锁竞争
-- 迁移用 `PRAGMA user_version`，整个迁移在一个事务里；数据库版本高于程序版本时拒绝启动。当前 `schemaVersion=4`：v1 建站，v2 加 `mcp_tokens`，v3 加 `pages.source`，v4 加 `folders.source`
+- 迁移用 `PRAGMA user_version`，整个迁移在一个事务里；数据库版本高于程序版本时拒绝启动。当前 `schemaVersion=7`：v1 建站，v2 加 `mcp_tokens`，v3 加 `pages.source`，v4 加 `folders.source`，v5 加 `quiz_attempts` / `page_views` / `mcp_audit`，v6 加 `course_meta` / `learning_records`，v7 加 `page_revisions`
 - 删除文件夹用递归 CTE 收集后代，先删课件、再按深度倒序删文件夹，单事务完成
 - MCP 批量上传同样单事务：任何一篇失败，整批页面和自动建的目录一起回滚
 
@@ -628,6 +738,7 @@ MCP 认证（与人类会话完全隔离）：
 | GET | `/api/search?q=` | 公开搜索 |
 | GET | `/api/site/{home\|about}` | 站点页面 |
 | GET | `/f/{folder_id}/{filename}` | 课件（私有需签名） |
+| GET | `/guide` | 《课件写作规范》全文（HTML，匿名可看） |
 | GET | `/healthz` | 健康检查 |
 
 管理（需要会话）：
@@ -642,7 +753,16 @@ MCP 认证（与人类会话完全隔离）：
 | GET | `/admin/api/pages?folder_id=` | 管理端课件列表（含私有） |
 | POST | `/admin/api/pages` | 上传课件 |
 | GET/PATCH/DELETE | `/admin/api/pages/{id}` | 读取/改标题、移动/删除 |
-| GET | `/admin/api/pages/{id}/preview` | 生成签名 URL（JSON） |
+| GET | `/admin/api/pages/{id}/preview` | 生成签名 URL（JSON）；界面已改为同页内联阅读，此接口保留兼容 |
+| POST | `/admin/api/quiz` | 上报一次答题（登录后才有记录，204；body ≤ 32KB；限流 120/会话/分钟、600/全站/分钟） |
+| POST | `/admin/api/page-context` | 打开课件时调用：记一次打开（按天去重）+ 返回本课错题摘要、所属课程、上次学到 |
+| GET | `/admin/api/courses` | 列出所有课程根（脚本/总览用；课件页只调 `/courses/{id}`） |
+| GET/PUT | `/admin/api/courses/{id}` | 课程状态：读 MISSION / 说明 / 学习记录 / 上次学到；写 MISSION 与说明（仅人） |
+| GET | `/admin/api/search?q=` | 管理员模式的外壳搜索：覆盖私有课件 |
+| POST | `/admin/api/courses/{id}/records` | 追加一条 `author=human` 的学习记录（只追加） |
+| GET | `/admin/api/pages/{id}/revisions` | 课件历史版本（不含 HTML） |
+| POST | `/admin/api/pages/{id}/restore/{rev}` | 回滚到某一版（回滚前先存当前版本） |
+| GET | `/admin/api/export` | 导出 JSON（课程状态 / 学习记录 / 答题记录 / 课件元数据） |
 | POST | `/admin/api/import` | 批量导入目录 |
 | GET/POST | `/admin/api/site/{home\|about}` | 站点页面 |
 | POST | `/admin/api/backup` | 生成备份 |
@@ -656,7 +776,7 @@ MCP（需要 `Authorization: Bearer hlteach_mcp_...`）：
 | POST/GET/DELETE | `/mcp` | Streamable HTTP（新客户端，推荐） |
 | GET/POST | `/sse` | HTTP+SSE（老客户端兼容） |
 
-工具：`list_folders`、`ensure_folder`、`upload_lesson`、`upload_lessons`、`list_lessons`、`search_lessons`、`delete_lesson`、`rename_lesson`、`move_lesson`、`set_folder_visibility`。`upload_lessons` 是批量写入，单事务提交；`search_lessons` 与 `list_lessons` 只返回元数据，不返回 HTML 正文；其余为单文件操作。参数和返回结构以 `tools/list` 的 JSON Schema 为准。所有路径都是相对 token 根目录的字符串，接口不接受 `folder_id`。
+工具：`list_folders`、`ensure_folder`、`upload_lesson`、`upload_lessons`、`list_lessons`、`search_lessons`、`get_lesson`、`list_quiz_mistakes`、`get_course_meta`、`set_course_meta`、`append_learning_record`、`list_learning_records`、`get_lesson_guide`、`list_lesson_revisions`、`restore_lesson_revision`、`delete_lesson`、`rename_lesson`、`move_lesson`、`set_folder_visibility`。`upload_lessons` 是批量写入，单事务提交；`search_lessons` 与 `list_lessons` 只返回元数据；`get_lesson` 只返回纯文本正文（需 `lessons:content`）；`list_quiz_mistakes` 只读错题；其余为单文件操作。参数和返回结构以 `tools/list` 的 JSON Schema 为准。所有路径都是相对 token 根目录的字符串，接口不接受 `folder_id`。
 
 人类路由的错误响应统一为 `{"code": "...", "message": "..."}`；MCP 走 JSON-RPC 错误和工具结果的 `isError`，不是这个信封。完整状态码与错误码以接口文档为准。
 
@@ -671,7 +791,10 @@ MCP（需要 `Authorization: Bearer hlteach_mcp_...`）：
    不带 `recursive=1` 时仍是 409，兼容原行为。
 3. **预览跳转**：后台用 `GET /admin/preview/{id}` 303 到签名 URL，避免 `window.open` 被拦截；原 JSON 预览接口保留。
 4. **单域名**：原设计用 `app.` / `c.` 两个域名隔离后台与课件；现在按实际部署改成单域名 `teach.lonelyhorse.top`，代价见 §7。
-5. **MCP 写入通道**：原需求文档没有。新增 `/mcp`（Streamable HTTP）与 `/sse`（老客户端兼容），工具集 `list_folders` / `ensure_folder` / `upload_lesson` / `upload_lessons` / `list_lessons` / `search_lessons` / `delete_lesson` / `rename_lesson` / `move_lesson` / `set_folder_visibility`，凭证为独立的 `hlteach_mcp_...` token，见 §2.7。
+5. **MCP 写入通道**：原需求文档没有。新增 `/mcp`（Streamable HTTP）与 `/sse`（老客户端兼容），工具集 `list_folders` / `ensure_folder` / `upload_lesson` / `upload_lessons` / `list_lessons` / `search_lessons` / `get_lesson` / `list_quiz_mistakes` / `delete_lesson` / `rename_lesson` / `move_lesson` / `set_folder_visibility`，凭证为独立的 `hlteach_mcp_...` token，见 §2.7。
+6. **学习回收（M2）**：答题上报与错题提示走 `/admin/api/quiz`、`/admin/api/page-context`，只在管理员登录态下写库；`get_lesson` 的读正文审计表 `mcp_audit` 按原计划属于 v7（M4），因为 M2 就要用，提前到 v5 建表。
+7. **工程配套（M4）**：`page_revisions` 不存 `body_text`（回滚时重算）；`mcp_audit` 已在 v5；规范全文由 `main.go` `go:embed` 注入 `server`，`/guide`、resource、prompt、tool 四处共用同一份。备份只清理 `auto-` 前缀并显式 `chmod 0600`（`VACUUM INTO` 默认 0644）。
+8. **课程状态（M3）**：`course_meta` 比设计多一列 `notes_by` —— FR-7 要求后台能标出「说明来源是 AI」，只有 `updated_at` 判断不出作者。课程根用 `mission != ''` 判定，v1 禁止嵌套（祖先已是课程根时写 MISSION 返回 409）。
 
 ---
 
@@ -709,7 +832,39 @@ MCP 测试（`internal/server/mcp_test.go`、`mcp_limit_test.go`）：
 - 令牌桶突发/补充/多 token 隔离、每日字节配额、chunked 补记账
 - 老客户端 SSE 连接、限流 429 + `Retry-After`
 
-数据库迁移测试（`internal/db/db_test.go`）：v1→v4、v2→v4、v3→v4，老课件和老目录默认 `source=admin`。
+数据库迁移测试（`internal/db/db_test.go`）：v1→v5、v2→v5、v3→v5，老课件和老目录默认 `source=admin`。
+
+学习回收测试（`internal/server/quiz_test.go`、`quiz_limit_test.go`、`mcp_quiz_test.go`、`courseware_runtime_test.go`）：
+
+- 未登录上报 401 且一条都不写库
+- 最近一次为准的聚合：错→对（从列表消失，历史仍在）→再错（回到列表，`wrongs=2`）
+- 输入上限：qid 非十六进制/过长、题干 2001 字、选项 9 项、`answer_index` 越界、body > 32KB（413）、课件不存在（404）
+- 最长合法上报（2000 字题干 + 8×500 字选项，中文约 18KB）必须 204：早期 8KB 上限会把它 413 掉，等于静默丢记录
+- 同一课件打开 3 次只产生 1 条 `page_views`
+- 第 121 次上报 429；全站 600 次/分钟到顶后新会话也被挡
+- `get_lesson` 缺 `lessons:content` 报 scope 错误；正常读取写 1 条 `mcp_audit`；子树外的课件读不到
+- `list_quiz_mistakes` 只返回 token 根子树内、最近一次答错的题；最近一次答对后消失但历史不删
+- 注入：插在 `<head>` 之后、无 `<head>` 时前置、文件名含 `</script>` 不会提前闭合脚本块
+- `safeNext`：拒绝 `//evil`、绝对 URL、反斜杠、CRLF、超长
+
+课程状态测试（`internal/server/course_test.go`、`mcp_course_test.go`）：
+
+- MISSION 写入后课程根成立、子目录继承、清空 MISSION 后退出这门课
+- 祖先已是课程根时写 MISSION → 409；MISSION >2000 字 / 说明 >8000 字 → 400
+- 人在子目录提交记录 → 落到课程根；只追加（改/删 404）；默认最近 20 条、倒序
+- `last_viewed` 指向上一份课件；同一页重复打开不再提示；同一天一课只有一条
+- 删除目录：树上的 `record_count` 是子树累计，删除返回 `deleted_records` 并级联清掉记录
+- MCP：`get_course_meta` 读 MISSION/说明/记录；写 MISSION 被拒（`mission is human-only`）；AI 写说明标 `notes_by=ai`；追加记录 `author=ai`；无课程根时四个工具都明确报错；子树隔离
+
+工程配套测试（`revisions_test.go`、`mcp_guide_test.go`、`internal/db/backup_test.go`、`main_test.go`）：
+
+- 同课件覆盖 4 次 → 3 个版本；回滚后正文与那一版一致；再回滚能回到回滚前；版本不存在 404
+- 导出 JSON：四类数据齐全、带 attachment 头、**不含 HTML 与 IP**
+- 备份文件 `0600`；同一天不重复自动备份；超过 7 天的 `auto-` 被删（手动 `app-` 不动）
+- 500 响应不含 SQL、表名、文件路径
+- 规范四层：initialize 下发精简版（≤1000 字节）、resource 全文、prompt 带参数、tool 返回同一份；`/guide` 匿名可看且转义
+- MCP 版本工具：只对 `source=mcp` 可用；人上传的课件连列表都拒绝
+- 搜索命中只出现在题干里的词（公开搜索与 MCP 搜索），结果仍只有元数据 + 摘要
 
 手动冒烟（以下按本地 `-dev` 的默认端口 4399；换过 `-addr` 就换成对应端口）：
 
@@ -739,16 +894,26 @@ curl -i http://127.0.0.1:4399/f/2/lesson1.html
 
 ## 11. 已知限制
 
-- 单管理员，没有多用户、权限组、审计日志
-- 凭证在源码里，换密码要重新 `-hash` + 重新编译
+- 单管理员，没有多用户、权限组、通用审计日志（只有 `get_lesson` 的读正文审计，保留 90 天）
+- 凭证在 `internal/config/secrets.local.go`（不进版本库），换密码要重新 `-hash` + 重新编译，旧会话同时失效
 - 单域名部署，课件与后台同源（见 §7）
 - 课件只能上传/替换，不能在线编辑；没有版本历史
 - 搜索是 `LIKE` 扫描，不是 FTS5；课件量大时性能会下降
 - 单文件 ≤ 8MB，整批导入 ≤ 200MB
-- MCP 通道只支持单文件 HTML：不能传 CSS/JS/图片等资源；没有回收站，`delete_lesson` 是硬删除；`admin` 课件对 MCP 只读（不能覆盖/改名/移动/删除）
+- MCP 通道只支持单文件 HTML：不能传 CSS/JS/图片等资源；删除是硬删除（但有 `data/trash/` 归档兜底，30 天）
+- 站点根 token 能改你手写的课件；子目录 token 不能。目录结构（建/删/改名）和「公开发布」只保留给人
 - MCP 限流是**进程内**状态：重启清零、多副本各算各的；每日配额按 UTC 日滚动
 - MCP token 只能通过 CLI 创建/撤销，后台没有管理界面；明文只在创建时打印一次
-- 没有 `mcp_audit` 表：MCP 写入只进 JSON 日志，日志轮转后无法按来源追溯
+- 错题提示只覆盖「本课」：不做「点击跳到具体题目位置」，跨课件定位留到后续版本
+- 打开记录（「上次学到」）只在课件页的课程状态面板和后台接口里出现，MCP 不暴露（需求 §7 只授予管理员）
+- 私有课件：匿名 404；**带管理员会话时可以在外壳里直接读**（信任边界与 `/admin/preview` 一致）。共享链接仍然需要签名 URL
+- 课程根 v1 不允许嵌套；MISSION 只能后台写，没有 MCP 写入口
+- 课件版本只有最近 3 版，且只在「覆盖上传」时产生（第一次上传没有旧内容可存）
+- 回收站（`data/trash/`）目前只是文件 + JSON 元数据，没有后台界面；要恢复得手动把 `.html` 传回去。保留 30 天后自动清理
+- 导出不含课件 HTML（能重跑生成）；备份保留策略只管 `auto-` 前缀，手动备份要自己清理
+- 搜索覆盖题干依赖答题记录：**没答过的题搜不到**（已知边界）
+- `page_views` 只记日期不记时长；学习进度（`last_viewed`）目前只给后台 UI，还没暴露给 MCP
+- 答题上报的限流是进程内固定窗口：重启清零，多副本各算各的
 - 后台拖拽依赖桌面浏览器；触屏设备无法拖拽（可再加点击选择目标文件夹）
 - 没有定时备份，需要自己把 `data/backups/` 纳入异地备份
 

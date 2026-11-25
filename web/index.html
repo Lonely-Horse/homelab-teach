@@ -47,6 +47,7 @@
 <main id="homeView" class="page">
   <h1 id="siteTitle"></h1>
   <div id="siteBody" class="prose"></div>
+
 </main>
 
 <div id="courseView" hidden>
@@ -58,7 +59,9 @@
     </button>
     <button id="backBtn" class="btn small" type="button">← 返回</button>
     <div class="title" id="courseTitle"></div>
+    <button id="courseChip" class="course-chip" type="button" hidden aria-expanded="false"></button>
     <div class="course-nav">
+      <button id="mistakeBtn" class="btn small mistake-btn" type="button" hidden aria-expanded="false">本课 0 道错题</button>
       <button id="prevBtn" class="btn small" type="button">← 上一课</button>
       <button id="nextBtn" class="btn small" type="button">下一课 →</button>
       <button id="fsBtn" class="icon-btn" type="button" title="全屏" aria-label="全屏">
@@ -68,6 +71,72 @@
       </button>
     </div>
   </div>
+  <div id="lastViewed" class="last-viewed" hidden>
+    上次学到 <button id="lastViewedLink" class="linklike" type="button"></button>
+  </div>
+  <div id="unauthHint" class="unauth-hint" hidden>
+    未登录，本次答题不记录 · <a id="unauthLink" href="/admin/login">去登录</a>
+  </div>
+  <div id="mistakePanel" class="mistake-panel" hidden>
+    <div class="mistake-head">
+      本课待重做 <strong id="mistakeCount">0</strong> 道题
+      <button id="mistakeClose" class="icon-btn mistake-close" type="button" aria-label="关闭错题列表">×</button>
+    </div>
+    <ul id="mistakeList" class="mistake-list"></ul>
+    <p class="mistake-tip">只列最近一次答错的题；题干是作答当时的快照，原文回课件里看。</p>
+  </div>
+  <!-- 课程状态：右侧抽屉，先读后改；不挤压课件、不跳页。 -->
+  <div id="courseBackdrop" class="course-backdrop" hidden></div>
+  <aside id="coursePanel" class="course-sheet" hidden aria-label="课程状态" role="dialog" aria-modal="false">
+    <header class="course-sheet-head">
+      <div class="course-sheet-title">
+        <h2 id="coursePanelName">课程</h2>
+        <p id="coursePanelSub" class="course-sheet-sub"></p>
+      </div>
+      <button id="coursePanelClose" class="icon-btn" type="button" aria-label="关闭课程状态">×</button>
+    </header>
+
+    <div class="course-sheet-body">
+      <p id="coursePanelNotice" class="course-sheet-notice" hidden></p>
+
+      <section id="courseViewMode" class="course-view">
+        <p class="course-kicker">MISSION</p>
+        <p id="courseMissionView" class="course-mission-view"></p>
+        <p class="course-kicker">说明</p>
+        <p id="courseNotesView" class="course-notes-view"></p>
+        <p id="courseNotesBy" class="course-meta"></p>
+        <p id="courseLastViewed" class="course-meta"></p>
+        <div class="course-actions">
+          <button id="courseEditBtn" class="btn small" type="button">编辑</button>
+        </div>
+      </section>
+
+      <section id="courseEditMode" class="course-edit" hidden>
+        <label class="course-field">
+          <span>MISSION（只有你能写，AI 只读）</span>
+          <textarea id="courseMission" rows="2" maxlength="2000"></textarea>
+        </label>
+        <label class="course-field">
+          <span>说明（你和 AI 都能写，后写覆盖）</span>
+          <textarea id="courseNotes" rows="3" maxlength="8000"></textarea>
+        </label>
+        <div class="course-actions">
+          <button id="courseSaveBtn" class="btn small primary" type="button">保存</button>
+          <button id="courseCancelBtn" class="btn small" type="button">取消</button>
+        </div>
+      </section>
+
+      <section class="course-records-section">
+        <h3>学习记录 <span id="courseRecordCount" class="course-meta"></span></h3>
+        <ul id="courseRecordList" class="course-record-list"></ul>
+        <div class="course-record-add">
+          <textarea id="courseRecordBody" rows="2" maxlength="8000" placeholder="今天学了什么、卡在哪"></textarea>
+          <button id="courseRecordBtn" class="btn small" type="button">追加</button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
   <div class="course-body">
     <aside class="sidebar" id="sidebar">
       <div id="tree"></div>

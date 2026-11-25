@@ -1,8 +1,6 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const THEMES = ['system', 'light', 'dark'];
-const THEME_LABELS = { system: '跟随系统', light: '亮', dark: '暗' };
 
 const state = {
   folders: [],
@@ -82,7 +80,17 @@ function applyTheme(mode) {
   document.documentElement.dataset.themeMode = mode;
   try { localStorage.setItem('theme', mode); } catch (e) { /* ignore */ }
   const btn = $('themeBtn');
-  if (btn) btn.title = '主题：' + THEME_LABELS[mode];
+  if (btn) {
+    const next = dark ? '亮色' : '暗色';
+    btn.title = '切换到' + next;
+    btn.setAttribute('aria-label', '切换到' + next);
+  }
+}
+
+// 一次点击必须看得见变化：按当前外观翻转，而不是在 light/dark/system 之间轮换。
+function toggleTheme() {
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  applyTheme(isDark ? 'light' : 'dark');
 }
 
 /* ---------------- 课程树 ---------------- */
@@ -448,6 +456,7 @@ async function moveSibling(folder, delta) {
 }
 
 function selectFolder(id) {
+  hideRevisions();
   state.selected = id;
   renderAdminTree();
   const folder = id === 1 ? { name: '根目录' } : state.byId.get(id);
@@ -497,7 +506,10 @@ function showFolderMenu(ev, folder) {
     del.addEventListener('click', () => {
       if (!armed) {
         armed = true;
-        del.textContent = '确认删除（不可恢复）';
+        const records = folder.record_count || 0;
+        del.textContent = records > 0
+          ? ('确认删除（含 ' + records + ' 条学习记录）')
+          : '确认删除（不可恢复）';
         del.classList.add('armed');
         setTimeout(() => {
           armed = false;
@@ -540,8 +552,63 @@ async function deleteFolder(folder) {
   if (state.selected === folder.id) state.selected = folder.parent_id;
   await loadTree();
   selectFolder(state.selected);
+  const records = data.deleted_records || 0;
   showNotice($('pagesNotice'),
-    '已删除 ' + data.deleted_folders + ' 个文件夹、' + data.deleted_pages + ' 个课件', 'ok');
+    '已删除 ' + data.deleted_folders + ' 个文件夹、' + data.deleted_pages + ' 个课件' +
+    (records > 0 ? '、' + records + ' 条学习记录' : ''), 'ok');
+}
+
+/* ---------------- 课件版本 ---------------- */
+
+async function showRevisions(p) {
+  const data = await api('/admin/api/pages/' + encodeURIComponent(p.id) + '/revisions');
+  const panel = $('revisionPanel');
+  const list = $('revisionList');
+  list.textContent = '';
+  $('revisionTitle').textContent = '历史版本 · ' + (data.title || p.title);
+  const items = data.items || [];
+  if (!items.length) {
+    const li = document.createElement('li');
+    li.className = 'course-hint';
+    li.textContent = '还没有历史版本：第一次覆盖上传之后才会产生。';
+    list.appendChild(li);
+  }
+  items.forEach((rev) => {
+    const li = document.createElement('li');
+    const main = document.createElement('div');
+    main.className = 'list-main';
+    const title = document.createElement('div');
+    title.className = 'list-title';
+    title.textContent = rev.title;
+    const sub = document.createElement('div');
+    sub.className = 'list-sub';
+    sub.textContent = formatSize(rev.size) + ' · ' + formatTime(rev.created_at);
+    main.appendChild(title);
+    main.appendChild(sub);
+
+    const actions = document.createElement('div');
+    actions.className = 'list-actions';
+    actions.appendChild(actionBtn('回滚', (btn) =>
+      armDanger(btn, '确认回滚', () => restoreRevision(p, rev), $('pagesNotice')), 'danger'));
+    li.appendChild(main);
+    li.appendChild(actions);
+    list.appendChild(li);
+  });
+  panel.hidden = false;
+}
+
+function hideRevisions() {
+  $('revisionPanel').hidden = true;
+  $('revisionList').textContent = '';
+}
+
+async function restoreRevision(p, rev) {
+  await api('/admin/api/pages/' + encodeURIComponent(p.id) + '/restore/' + encodeURIComponent(rev.id), {
+    method: 'POST',
+  });
+  await loadPages(state.selected);
+  await showRevisions(p);
+  showNotice($('pagesNotice'), '已回滚到 ' + formatTime(rev.created_at) + ' 的版本', 'ok');
 }
 
 /* ---------------- 课件列表 ---------------- */
@@ -590,12 +657,13 @@ function renderPages() {
     const actions = document.createElement('div');
     actions.className = 'list-actions';
     actions.appendChild(actionBtn('标题', () => startEditPageTitle(p)));
+    actions.appendChild(actionBtn('版本', () => showRevisions(p)));
+    // 阅读走公开外壳的内联视图（同一标签页、带上一课/下一课与错题提示），
+    // 不再新开标签页，也不再用 /admin/preview 的签名跳转。
     const preview = document.createElement('a');
     preview.className = 'btn small';
-    preview.href = '/admin/preview/' + encodeURIComponent(p.id);
-    preview.target = '_blank';
-    preview.rel = 'noopener';
-    preview.textContent = '预览';
+    preview.href = '/#/f/' + encodeURIComponent(p.folder_id) + '/' + encodeURIComponent(p.filename);
+    preview.textContent = '阅读';
     actions.appendChild(preview);
     actions.appendChild(actionBtn('删除',
       (btn) => armDanger(btn, '确认删除', () => deletePage(p), $('pagesNotice')), 'danger'));
@@ -922,10 +990,7 @@ async function logout() {
 
 function init() {
   applyTheme(themeMode());
-  $('themeBtn').addEventListener('click', () => {
-    const cur = themeMode();
-    applyTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
-  });
+  $('themeBtn').addEventListener('click', toggleTheme);
   $('logoutBtn').addEventListener('click', logout);
 
   document.querySelectorAll('.tab').forEach((t) => {
@@ -936,6 +1001,7 @@ function init() {
   $('refreshTreeBtn').addEventListener('click', () => {
     loadTree().catch((err) => showNotice($('pagesNotice'), err.message, 'err'));
   });
+  $('revisionClose').addEventListener('click', hideRevisions);
   $('uploadBtn').addEventListener('click', () => $('uploadInput').click());
   $('uploadInput').addEventListener('change', () => {
     const file = $('uploadInput').files[0];

@@ -23,6 +23,7 @@
     <p>单管理员站点。密码错误 5 次后锁定 15 分钟。</p>
     <div id="err" class="login-error" hidden>密码错误，或尝试次数过多。</div>
     <form method="post" action="/admin/login">
+      <input type="hidden" name="next" id="nextField">
       <div class="field">
         <label for="password">密码</label>
         <input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
@@ -33,9 +34,17 @@
   </div>
 </div>
 <script>
-if (new URLSearchParams(location.search).get('e') === '1') {
-  document.getElementById('err').hidden = false;
-}
+(function () {
+  var params = new URLSearchParams(location.search);
+  if (params.get('e') === '1') {
+    document.getElementById('err').hidden = false;
+  }
+  // 登录成功后回到刚才那份课件（FR-5）；只接受站内路径。
+  var next = params.get('next') || '';
+  if (next.charAt(0) === '/' && next.charAt(1) !== '/') {
+    document.getElementById('nextField').value = next;
+  }
+})();
 </script>
 </body>
 </html>

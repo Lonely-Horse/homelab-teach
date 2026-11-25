@@ -105,12 +105,17 @@ func (s *Store) PagesByFolder(ctx context.Context, q Querier, folderID int64) ([
 
 // SearchCandidates 执行文档中的 LIKE 查询，可见性过滤留给调用方。
 func (s *Store) SearchCandidates(ctx context.Context, q Querier, pattern string, limit int) ([]SearchHit, error) {
+	// 题干只在脚本里，body_text 里没有；FR-13 要求搜索覆盖题目，
+	// 所以额外探一次 quiz_attempts.question。
 	rows, err := q.QueryContext(ctx,
 		`SELECT `+pageMetaCols+`, body_text
 		 FROM pages
-		 WHERE title LIKE ? ESCAPE '\' OR body_text LIKE ? ESCAPE '\'
+		 WHERE title LIKE ? ESCAPE '\'
+		    OR body_text LIKE ? ESCAPE '\'
+		    OR EXISTS (SELECT 1 FROM quiz_attempts qa
+		               WHERE qa.page_id = pages.id AND qa.question LIKE ? ESCAPE '\')
 		 ORDER BY updated_at DESC
-		 LIMIT ?`, pattern, pattern, limit)
+		 LIMIT ?`, pattern, pattern, pattern, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -227,9 +232,11 @@ func (s *Store) SearchPagesInTree(ctx context.Context, q Querier, rootID int64, 
 		       WHERE p.filename LIKE ? ESCAPE '\'
 		          OR p.title LIKE ? ESCAPE '\'
 		          OR p.body_text LIKE ? ESCAPE '\'
+		          OR EXISTS (SELECT 1 FROM quiz_attempts qa
+		                     WHERE qa.page_id = p.id AND qa.question LIKE ? ESCAPE '\')
 		       ORDER BY p.updated_at DESC
 		       LIMIT ?`,
-		rootID, pattern, pattern, pattern, limit)
+		rootID, pattern, pattern, pattern, pattern, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -263,3 +270,44 @@ func (s *Store) DeletePage(ctx context.Context, q Querier, id string) error {
 }
 
 func NowUnix() int64 { return time.Now().Unix() }
+
+// PageByIDWithHTML 取完整课件（含 HTML），删除前归档用。
+func (s *Store) PageByIDWithHTML(ctx context.Context, q Querier, id string) (*Page, error) {
+	var p Page
+	err := q.QueryRowContext(ctx,
+		`SELECT `+pageMetaCols+`, html, body_text FROM pages WHERE id = ?`, id).
+		Scan(&p.ID, &p.FolderID, &p.Filename, &p.Title, &p.Size, &p.SHA256, &p.Sort, &p.Source,
+			&p.CreatedAt, &p.UpdatedAt, &p.HTML, &p.BodyText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// PageIDsInSubtree 返回目录子树里所有课件的 id（递归删除前用来逐个归档）。
+func (s *Store) PageIDsInSubtree(ctx context.Context, q Querier, folderID int64) ([]string, error) {
+	const tree = `WITH RECURSIVE tree(id, depth) AS (
+		SELECT id, 0 FROM folders WHERE id = ?
+		UNION ALL
+		SELECT f.id, t.depth + 1 FROM folders f JOIN tree t ON f.parent_id = t.id AND f.id <> t.id
+		WHERE t.depth < 64
+	)`
+	rows, err := q.QueryContext(ctx,
+		tree+` SELECT p.id FROM pages p JOIN tree t ON p.folder_id = t.id ORDER BY p.id`, folderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}

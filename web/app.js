@@ -1,19 +1,44 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
-const THEMES = ['system', 'light', 'dark'];
-const THEME_LABELS = { system: '跟随系统', light: '亮', dark: '暗' };
+
+const TREE_KEY = 'tree_expanded';
+
+function loadExpandedSet() {
+  try {
+    const raw = localStorage.getItem(TREE_KEY);
+    if (!raw) return null;
+    const ids = JSON.parse(raw);
+    if (!Array.isArray(ids)) return null;
+    return new Set(ids.map(Number).filter((n) => Number.isFinite(n)));
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveExpandedSet() {
+  try {
+    localStorage.setItem(TREE_KEY, JSON.stringify([...state.expanded]));
+  } catch (e) { /* 隐私模式禁用 storage：忽略 */ }
+}
+
+const savedExpanded = loadExpandedSet();
 
 const state = {
   folders: [],
   byId: new Map(),
   pages: new Map(),
-  expanded: new Set(),
+  expanded: savedExpanded || new Set(),
+  expandInit: false,
+  expandFromSaved: savedExpanded !== null,
   current: null,
   currentPages: [],
   searchTimer: 0,
   searchSeq: 0,
   treeLoaded: false,
+  mistakes: [],
+  quizSeq: 0,
+  admin: null,   // null=未探测；true=管理员会话（外壳也能看私有课件）；false=匿名
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -61,14 +86,18 @@ function applyTheme(mode) {
   try { localStorage.setItem('theme', mode); } catch (e) { /* ignore */ }
   const btn = $('themeBtn');
   if (btn) {
-    btn.title = '主题：' + THEME_LABELS[mode];
-    btn.setAttribute('aria-label', '主题：' + THEME_LABELS[mode] + '（点击切换）');
+    const next = dark ? '亮色' : '暗色';
+    btn.title = '切换到' + next;
+    btn.setAttribute('aria-label', '切换到' + next);
   }
 }
 
-function cycleTheme() {
-  const cur = themeMode();
-  applyTheme(THEMES[(THEMES.indexOf(cur) + 1) % THEMES.length]);
+// 按「当前看到的颜色」翻转，而不是按存储的模式轮换：
+// 原来的 light → dark → system 在系统本身是暗色时，「切到 system」看起来毫无变化，
+// 于是切回亮色要点两次。
+function toggleTheme() {
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  applyTheme(isDark ? 'light' : 'dark');
 }
 
 /* ---------------- 路由 ---------------- */
@@ -127,6 +156,7 @@ async function showSite(slug) {
     $('siteTitle').textContent = '加载失败';
     $('siteBody').textContent = err.message;
     document.title = '加载失败';
+    return;
   }
 }
 
@@ -148,6 +178,7 @@ async function openCourseIndex() {
     return;
   }
   showCourseShell();
+  resetQuizUI();
   state.current = null;
   state.currentPages = [];
   $('view').hidden = true;
@@ -202,6 +233,7 @@ async function openPage(folderID, filename) {
   state.currentPages = pages;
   state.expanded.add(folderID);
   expandAncestors(folderID);
+  saveExpandedSet();
   renderTree();
 
   const page = pages[idx];
@@ -214,8 +246,316 @@ async function openPage(folderID, filename) {
   $('stageEmpty').hidden = true;
   $('view').hidden = false;
   $('view').src = '/f/' + page.folder_id + '/' + encodeURIComponent(page.filename);
+  loadPageContext(page);
   document.title = page.title + ' · 课件';
   try { localStorage.setItem('last_page', pageHash(page.folder_id, page.filename)); } catch (e) { /* ignore */ }
+}
+
+/* ---------------- 答题：错题提示与未登录提示 ---------------- */
+
+function resetQuizUI() {
+  state.mistakes = [];
+  state.quizSeq++;
+  const btn = $('mistakeBtn');
+  btn.hidden = true;
+  btn.setAttribute('aria-expanded', 'false');
+  btn.textContent = '本课 0 道错题';
+  $('mistakePanel').hidden = true;
+  $('mistakeList').textContent = '';
+  $('unauthHint').hidden = true;
+  $('courseChip').hidden = true;
+  $('courseChip').setAttribute('aria-expanded', 'false');
+
+  $('lastViewed').hidden = true;
+}
+
+// loadPageContext 记一次打开并取本课错题。未登录时接口 401，静默不显示任何东西。
+function loadPageContext(page) {
+  resetQuizUI();
+  const seq = state.quizSeq;
+  fetch('/admin/api/page-context', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_id: page.folder_id, filename: page.filename }),
+  }).then(function (res) {
+    return res.ok ? res.json() : null;
+  }).then(function (data) {
+    if (!data || seq !== state.quizSeq) return;   // 期间已切到别的课件
+    setMistakes(data.items || []);
+    setCourseInfo(data.course || null);
+    setLastViewed(data.last_viewed || null);
+  }).catch(function () { /* 网络问题不打扰阅读 */ });
+}
+
+function setMistakes(items) {
+  state.mistakes = items;
+  const btn = $('mistakeBtn');
+  if (!items.length) {
+    btn.hidden = true;
+    $('mistakePanel').hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  btn.textContent = '本课 ' + items.length + ' 道错题';
+  renderMistakeList();
+}
+
+function renderMistakeList() {
+  const list = $('mistakeList');
+  list.textContent = '';
+  $('mistakeCount').textContent = String(state.mistakes.length);
+  state.mistakes.forEach(function (it) {
+    const li = document.createElement('li');
+    const q = document.createElement('div');
+    q.className = 'mistake-q';
+    q.textContent = it.question || '（题干缺失）';   // 纯文本：题干里的 HTML 按字面显示
+    const meta = document.createElement('div');
+    meta.className = 'mistake-meta';
+    meta.textContent = '错 ' + it.wrongs + ' 次';
+    const idx = it.answer_index;
+    if (typeof idx === 'number' && idx >= 0 && Array.isArray(it.options) && it.options[idx]) {
+      const right = document.createElement('span');
+      right.className = 'mistake-answer';
+      right.textContent = '正确答案：' + it.options[idx];
+      meta.appendChild(document.createTextNode(' · '));
+      meta.appendChild(right);
+    }
+    li.appendChild(q);
+    li.appendChild(meta);
+    list.appendChild(li);
+  });
+}
+
+/* 所属课程：只有课程根有 MISSION 时后端才返回 course（FR-6）。 */
+/* ---------------- 课程状态：右侧抽屉，先读后改 ---------------- */
+
+let coursePanelState = { course: null, loaded: false, editing: false };
+
+function setCourseInfo(course) {
+  const chip = $('courseChip');
+  coursePanelState = { course: course || null, loaded: false, editing: false };
+  if (!course || !course.name) {
+    chip.hidden = true;
+    chip.textContent = '';
+    closeCoursePanel();
+    return;
+  }
+  chip.hidden = false;
+  chip.textContent = course.name;
+  chip.setAttribute('aria-expanded', 'false');
+  closeCoursePanel();
+}
+
+function closeCoursePanel() {
+  $('coursePanel').hidden = true;
+  $('courseBackdrop').hidden = true;
+  coursePanelState.editing = false;
+  if ($('courseChip') && !$('courseChip').hidden) {
+    $('courseChip').setAttribute('aria-expanded', 'false');
+  }
+}
+
+function coursePanelNotice(msg, kind) {
+  const el = $('coursePanelNotice');
+  el.textContent = msg || '';
+  el.hidden = !msg;
+  el.className = 'course-sheet-notice' + (kind ? ' ' + kind : '');
+}
+
+async function toggleCoursePanel(force) {
+  const panel = $('coursePanel');
+  const open = typeof force === 'boolean' ? force : panel.hidden;
+  if (!open) {
+    closeCoursePanel();
+    return;
+  }
+  const course = coursePanelState.course;
+  if (!course) return;
+  panel.hidden = false;
+  $('courseBackdrop').hidden = false;
+  $('courseChip').setAttribute('aria-expanded', 'true');
+  if (coursePanelState.loaded) return;
+
+  coursePanelNotice('加载中…');
+  try {
+    const data = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id));
+    coursePanelState.loaded = true;
+    renderCoursePanel(data);
+    coursePanelNotice('');
+  } catch (err) {
+    coursePanelNotice(err.message, 'err');
+  }
+}
+
+function renderCoursePanel(data) {
+  coursePanelState.data = data;
+  coursePanelState.editing = false;
+
+  const name = data.course_name || data.name || '课程';
+  $('coursePanelName').textContent = name;
+  $('coursePanelSub').textContent = data.mission ? '' : '还没有 MISSION';
+  $('coursePanelSub').hidden = !!data.mission;
+
+  $('courseMissionView').textContent = data.mission || '还没写。写一句「这门课要达成什么」，它就会变成课程根，AI 才能读到。';
+  $('courseMissionView').className = 'course-mission-view' + (data.mission ? '' : ' empty');
+
+  $('courseNotesView').textContent = data.notes || '还没有说明。';
+  $('courseNotesView').className = 'course-notes-view' + (data.notes ? '' : ' empty');
+  $('courseNotesBy').textContent = data.notes_by === 'ai'
+    ? '说明最后由 AI 写入'
+    : (data.notes_by === 'human' ? '说明最后由你写入' : '');
+  $('courseNotesBy').hidden = !data.notes_by;
+
+  const last = $('courseLastViewed');
+  last.textContent = '';
+  if (data.last_viewed) {
+    last.appendChild(document.createTextNode('上次学到 '));
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'linklike';
+    link.textContent = data.last_viewed.title || data.last_viewed.filename;
+    link.addEventListener('click', () => {
+      closeCoursePanel();
+      location.hash = pageHash(data.last_viewed.folder_id, data.last_viewed.filename);
+    });
+    last.appendChild(link);
+    if (data.last_viewed.viewed_at) {
+      last.appendChild(document.createTextNode(' · ' + studyStamp(data.last_viewed.viewed_at)));
+    }
+  } else {
+    last.textContent = '还没有打开记录';
+  }
+
+  $('courseViewMode').hidden = false;
+  $('courseEditMode').hidden = true;
+  renderCourseRecords(data.records || []);
+}
+
+function renderCourseRecords(records) {
+  const list = $('courseRecordList');
+  list.textContent = '';
+  $('courseRecordCount').textContent = records.length ? records.length + ' 条' : '';
+  if (!records.length) {
+    const li = document.createElement('li');
+    li.className = 'course-empty';
+    li.textContent = '还没有记录。学完一段在这里记一句，或者让 AI 通过 MCP 追加。';
+    list.appendChild(li);
+    return;
+  }
+  records.forEach((r) => {
+    const li = document.createElement('li');
+    if (r.author === 'ai') li.className = 'record-ai';
+    const meta = document.createElement('span');
+    meta.className = 'record-meta';
+    meta.textContent = (r.author === 'ai' ? 'AI' : '人') + ' · ' + studyStamp(r.created_at);
+    const body = document.createElement('span');
+    body.textContent = r.body;
+    li.appendChild(meta);
+    li.appendChild(body);
+    list.appendChild(li);
+  });
+}
+
+function studyStamp(unix) {
+  if (!unix) return '';
+  const d = new Date(unix * 1000);
+  const pad = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+    ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+function enterCourseEdit() {
+  const data = coursePanelState.data || {};
+  $('courseMission').value = data.mission || '';
+  $('courseNotes').value = data.notes || '';
+  $('courseViewMode').hidden = true;
+  $('courseEditMode').hidden = false;
+  coursePanelState.editing = true;
+  $('courseMission').focus();
+}
+
+function cancelCourseEdit() {
+  $('courseEditMode').hidden = true;
+  $('courseViewMode').hidden = false;
+  coursePanelState.editing = false;
+}
+
+async function saveCoursePanel() {
+  const course = coursePanelState.course;
+  if (!course) return;
+  const btn = $('courseSaveBtn');
+  btn.disabled = true;
+  try {
+    await api('/admin/api/courses/' + encodeURIComponent(course.folder_id), {
+      method: 'PUT',
+      body: JSON.stringify({ mission: $('courseMission').value, notes: $('courseNotes').value }),
+    });
+    const data = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id));
+    renderCoursePanel(data);
+    coursePanelNotice('已保存', 'ok');
+    // 工具栏上的课程名可能变了
+    setCourseInfo({ folder_id: data.course_folder_id, name: data.course_name || data.name, mission: data.mission });
+    toggleCoursePanel(true);
+  } catch (err) {
+    coursePanelNotice(err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function addCourseRecord() {
+  const course = coursePanelState.course;
+  if (!course) return;
+  const text = $('courseRecordBody').value.trim();
+  if (!text) return;
+  const btn = $('courseRecordBtn');
+  btn.disabled = true;
+  try {
+    await api('/admin/api/courses/' + encodeURIComponent(course.folder_id) + '/records', {
+      method: 'POST',
+      body: JSON.stringify({ body: text }),
+    });
+    $('courseRecordBody').value = '';
+    const data = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id));
+    renderCoursePanel(data);
+    coursePanelNotice('已追加', 'ok');
+  } catch (err) {
+    coursePanelNotice(err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function setLastViewed(last) {
+  const box = $('lastViewed');
+  const link = $('lastViewedLink');
+  if (!last || !last.filename) {
+    box.hidden = true;
+    return;
+  }
+  link.textContent = last.title || last.filename;
+  link.onclick = function () {
+    location.hash = pageHash(last.folder_id, last.filename);
+  };
+  box.hidden = false;
+}
+
+function toggleMistakePanel(force) {
+  if (!state.mistakes.length) return;
+  const panel = $('mistakePanel');
+  const open = typeof force === 'boolean' ? force : panel.hidden;
+  panel.hidden = !open;
+  $('mistakeBtn').setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+// showUnauthHint 只在本次课件里提示一次（FR-5：再答不重复提示）。
+function showUnauthHint() {
+  const hint = $('unauthHint');
+  if (!hint.hidden) return;
+  const here = location.pathname + location.hash;
+  $('unauthLink').href = '/admin/login?next=' + encodeURIComponent(here);
+  hint.hidden = false;
 }
 
 function showCourseShell() {
@@ -225,6 +565,7 @@ function showCourseShell() {
 }
 
 function showStageMessage(msg) {
+  resetQuizUI();
   $('view').hidden = true;
   $('view').removeAttribute('src');
   $('stageEmpty').hidden = false;
@@ -237,17 +578,43 @@ function showStageMessage(msg) {
 
 /* ---------------- 课程树 ---------------- */
 
+async function detectAdmin() {
+  if (state.admin !== null) return state.admin;
+  try {
+    await api('/admin/api/tree');
+    state.admin = true;
+  } catch (e) {
+    state.admin = false;
+  }
+  return state.admin;
+}
+
 async function ensureTree(force) {
   if (state.treeLoaded && !force) return;
-  const data = await api('/api/tree');
+  await detectAdmin();
+  const data = await api(state.admin ? '/admin/api/tree' : '/api/tree');
   state.folders = data.folders || [];
   state.byId = new Map(state.folders.map((f) => [f.id, f]));
   state.treeLoaded = true;
+
+  // 第一次进站：把「有课件的目录」默认展开，否则树上看不到课件，只有文件夹。
+  if (!state.expandInit) {
+    state.expandInit = true;
+    if (!state.expandFromSaved) {
+      state.folders.forEach((f) => {
+        if ((f.page_count || 0) > 0) state.expanded.add(f.id);
+      });
+      saveExpandedSet();
+    }
+    const opened = state.folders.filter((f) => state.expanded.has(f.id));
+    await Promise.all(opened.map((f) => ensurePages(f.id).catch(() => [])));
+  }
 }
 
 async function ensurePages(folderID) {
   if (state.pages.has(folderID)) return state.pages.get(folderID);
-  const data = await api('/api/pages?folder_id=' + encodeURIComponent(folderID));
+  await detectAdmin();
+  const data = await api((state.admin ? '/admin/api/pages' : '/api/pages') + '?folder_id=' + encodeURIComponent(folderID));
   const pages = data.items || [];
   state.pages.set(folderID, pages);
   return pages;
@@ -369,6 +736,7 @@ function toggleFolder(folderID, forceOpen) {
       console.error(err);
     });
   }
+  saveExpandedSet();
   renderTree();
 }
 
@@ -381,7 +749,8 @@ function closeSearch() {
 async function runSearch(q) {
   const seq = ++state.searchSeq;
   try {
-    const data = await api('/api/search?q=' + encodeURIComponent(q));
+    await detectAdmin();
+    const data = await api((state.admin ? '/admin/api/search' : '/api/search') + '?q=' + encodeURIComponent(q));
     if (seq !== state.searchSeq) return;
     renderSearchResults(data);
   } catch (err) {
@@ -439,7 +808,7 @@ function closeDrawer() {
 
 function init() {
   applyTheme(themeMode());
-  $('themeBtn').addEventListener('click', cycleTheme);
+  $('themeBtn').addEventListener('click', toggleTheme);
   $('drawerBtn').addEventListener('click', openDrawer);
   $('backdrop').addEventListener('click', closeDrawer);
   $('backBtn').addEventListener('click', () => { location.hash = '#/'; });
@@ -450,6 +819,28 @@ function init() {
     } else if (stage.requestFullscreen) {
       stage.requestFullscreen().catch(() => {});
     }
+  });
+  $('courseChip').addEventListener('click', () => {
+    toggleCoursePanel().catch(() => {});
+  });
+  $('coursePanelClose').addEventListener('click', () => closeCoursePanel());
+  $('courseBackdrop').addEventListener('click', () => closeCoursePanel());
+  $('courseEditBtn').addEventListener('click', () => enterCourseEdit());
+  $('courseCancelBtn').addEventListener('click', () => cancelCourseEdit());
+  $('courseSaveBtn').addEventListener('click', () => {
+    saveCoursePanel().catch((err) => coursePanelNotice(err.message, 'err'));
+  });
+  $('courseRecordBtn').addEventListener('click', () => {
+    addCourseRecord().catch((err) => coursePanelNotice(err.message, 'err'));
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeCoursePanel();
+  });
+  $('mistakeBtn').addEventListener('click', () => toggleMistakePanel());
+  $('mistakeClose').addEventListener('click', () => toggleMistakePanel(false));
+  window.addEventListener('message', (ev) => {
+    if (ev.origin !== location.origin) return;
+    if (ev.data && ev.data.type === 'teach:unauth') showUnauthHint();
   });
   $('prevBtn').addEventListener('click', () => {
     const idx = state.currentPages.findIndex((p) => state.current && p.filename === state.current.filename && p.folder_id === state.current.folder_id);

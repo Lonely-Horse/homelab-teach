@@ -172,7 +172,7 @@ func (s *Server) importOne(ctx context.Context, tx *sql.Tx, targetID int64, rawP
 		sort = int64(lesson) * 1000
 	}
 
-	status, _, err := s.ingestPage(ctx, tx, folderID, filename, raw, prep, sort, db.SourceAdmin)
+	status, _, err := s.ingestPage(ctx, tx, folderID, filename, raw, prep, sort, db.SourceAdmin, true)
 	if err != nil {
 		return err
 	}

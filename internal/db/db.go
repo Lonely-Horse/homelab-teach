@@ -69,7 +69,7 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.DB.Close() }
 
-const schemaVersion = 4
+const schemaVersion = 7
 
 type migration struct {
 	version int
@@ -144,6 +144,79 @@ var migrations = []migration{
 	{version: 4, stmts: []string{
 		// 目录也记来源：mcp 建的目录才允许 AI 改可见性。
 		`ALTER TABLE folders ADD COLUMN source TEXT NOT NULL DEFAULT 'admin'`,
+	}},
+	{version: 5, stmts: []string{
+		// 答题记录：客户端只给题号和对错，题干/选项是快照，服务端存下来。
+		// page_id 由服务端从 folder_id + filename 反查，不信客户端。
+		`CREATE TABLE quiz_attempts (
+			id           INTEGER PRIMARY KEY,
+			page_id      TEXT    NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+			qid          TEXT    NOT NULL,
+			correct      INTEGER NOT NULL CHECK(correct IN (0,1)),
+			answer       TEXT    NOT NULL DEFAULT '',
+			question     TEXT    NOT NULL DEFAULT '',
+			options      TEXT    NOT NULL DEFAULT '',
+			answer_index INTEGER NOT NULL DEFAULT -1,
+			ip           TEXT    NOT NULL DEFAULT '',
+			created_at   INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_quiz_page_qid ON quiz_attempts(page_id, qid, created_at DESC)`,
+		`CREATE INDEX idx_quiz_created ON quiz_attempts(created_at)`,
+
+		// 打开记录：同一天同一课件只记一条（UNIQUE），不含停留时长。
+		`CREATE TABLE page_views (
+			id        INTEGER PRIMARY KEY,
+			page_id   TEXT    NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+			day       TEXT    NOT NULL,
+			viewed_at INTEGER NOT NULL,
+			UNIQUE(page_id, day)
+		)`,
+
+		// 读正文审计。原计划排在 v7，因为 get_lesson 属于 M2，跟着提前到 v5。
+		`CREATE TABLE mcp_audit (
+			id         INTEGER PRIMARY KEY,
+			token_id   TEXT    NOT NULL,
+			tool       TEXT    NOT NULL,
+			page_id    TEXT    NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_audit_created ON mcp_audit(created_at)`,
+	}},
+	{version: 6, stmts: []string{
+		// 课程状态挂在课程根上：mission 非空的文件夹才算课程根。
+		// notes_by 记录说明最后由谁写（human / ai），FR-7 要求后台能显示「来源是 AI」，
+		// 原设计只有 updated_at，判断不出作者，所以这里补一列。
+		`CREATE TABLE course_meta (
+			folder_id  INTEGER PRIMARY KEY REFERENCES folders(id) ON DELETE CASCADE,
+			mission    TEXT    NOT NULL DEFAULT '',
+			notes      TEXT    NOT NULL DEFAULT '',
+			notes_by   TEXT    NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		)`,
+
+		// 学习记录：只追加，绑定课程根。删文件夹时随外键级联删除。
+		`CREATE TABLE learning_records (
+			id         INTEGER PRIMARY KEY,
+			folder_id  INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+			author     TEXT    NOT NULL CHECK(author IN ('human','ai')),
+			body       TEXT    NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_lr_folder ON learning_records(folder_id, id DESC)`,
+	}},
+	{version: 7, stmts: []string{
+		// 覆盖上传前把旧内容存一版，每份课件只留最近 3 版。
+		// body_text 不存：回滚时用正文提取重新算，省一半体积。
+		`CREATE TABLE page_revisions (
+			id         INTEGER PRIMARY KEY,
+			page_id    TEXT    NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+			title      TEXT    NOT NULL,
+			html       BLOB    NOT NULL,
+			size       INTEGER NOT NULL,
+			sha256     TEXT    NOT NULL,
+			created_at INTEGER NOT NULL
+		)`,
+		`CREATE INDEX idx_rev_page ON page_revisions(page_id, id DESC)`,
 	}},
 }
 

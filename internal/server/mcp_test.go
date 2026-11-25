@@ -59,6 +59,9 @@ type bearerTransport struct {
 func (b bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	req.Header.Set("Authorization", "Bearer "+b.token)
+	// 模拟反代：工具返回的绝对链接由这些头推出来（不再写死域名）。
+	req.Header.Set("X-Forwarded-Host", "app.test")
+	req.Header.Set("X-Forwarded-Proto", "http")
 	return b.base.RoundTrip(req)
 }
 
@@ -135,6 +138,9 @@ func TestMCPInitializeAndListTools(t *testing.T) {
 	want := []string{
 		"list_folders", "ensure_folder", "upload_lesson", "upload_lessons", "list_lessons",
 		"search_lessons", "delete_lesson", "rename_lesson", "move_lesson", "set_folder_visibility",
+		"get_lesson", "list_quiz_mistakes",
+		"get_course_meta", "set_course_meta", "append_learning_record", "list_learning_records",
+		"get_lesson_guide", "list_lesson_revisions", "restore_lesson_revision",
 	}
 	for _, name := range want {
 		if !names[name] {
@@ -328,8 +334,8 @@ func TestMCPLegacySSETransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 10 {
-		t.Fatalf("tools = %d, want 10", len(tools.Tools))
+	if len(tools.Tools) != 19 {
+		t.Fatalf("tools = %d, want 19", len(tools.Tools))
 	}
 }
 
@@ -1044,5 +1050,37 @@ func TestMCPRootTokenListsWholeSite(t *testing.T) {
 	}](t, res)
 	if out.Count != 1 || out.Lessons[0].FolderPath != "" {
 		t.Fatalf("root search = %+v", out)
+	}
+}
+
+// 永不过期的 token（ExpiresAt=0）必须能用；过期的仍然 401。
+func TestMCPTokenExpirySemantics(t *testing.T) {
+	e := newTestEnv(t)
+	root := e.mcpRoot("课程")
+
+	// ExpiresAt=0 → 不会过期
+	forever := e.createMCPToken("forever", "folders:read lessons:read", root.ID, time.Unix(0, 0))
+	sess := e.connectMCP(forever)
+	if _, err := sess.ListTools(t.Context(), nil); err != nil {
+		t.Fatalf("永不过期的 token 应该可用: %v", err)
+	}
+
+	// 明确过期的 token → 401（直接打 HTTP，别用 connectMCP：它在失败时会 Fatal）
+	expired := e.createMCPToken("expired", "folders:read", root.ID, time.Now().Add(-time.Hour))
+	req, err := http.NewRequest(http.MethodPost, e.base+"/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+expired)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("过期 token = %d, want 401", resp.StatusCode)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
+	"fmt"
 	"strings"
 )
 
@@ -66,10 +67,41 @@ func ParseScopes(raw string) []string {
 }
 
 var ValidMCPScopes = map[string]bool{
-	"folders:read":   true,
-	"folders:create": true,
-	"folders:write":  true,
-	"lessons:read":   true,
-	"lessons:write":  true,
-	"lessons:manage": true,
+	"folders:read":    true,
+	"folders:create":  true,
+	"folders:write":   true,
+	"lessons:read":    true,
+	"lessons:write":   true,
+	"lessons:manage":  true,
+	"lessons:content": true,
+}
+
+// AllMCPScopes 返回全部合法 scope（稳定顺序，便于打印与测试）。
+// 「一键管理员 token」和 scopes=all 都用它。
+func AllMCPScopes() []string {
+	return []string{
+		"folders:read", "folders:create", "folders:write",
+		"lessons:read", "lessons:write", "lessons:manage", "lessons:content",
+	}
+}
+
+// MaxContentScopeDays 是带 lessons:content 的 token 的有效期上限。
+// 读正文等于把私有课件内容交给对方，泄露面比写元数据大，所以单独收紧。
+const MaxContentScopeDays = 30
+
+// ValidateContentScopeDays 在创建 token 前调用：含 lessons:content 的
+// token 不许超过 MaxContentScopeDays 天。
+func ValidateContentScopeDays(scopes []string, days int) error {
+	for _, s := range scopes {
+		if s != "lessons:content" {
+			continue
+		}
+		if days <= 0 {
+			return fmt.Errorf("含 lessons:content 的 token 必须有有效期，且不超过 %d 天", MaxContentScopeDays)
+		}
+		if days > MaxContentScopeDays {
+			return fmt.Errorf("含 lessons:content 的 token 有效期不能超过 %d 天", MaxContentScopeDays)
+		}
+	}
+	return nil
 }

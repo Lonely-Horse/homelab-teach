@@ -118,6 +118,15 @@ func (s *Server) handlePublicPages(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	s.search(w, r, false)
+}
+
+// handleAdminSearch 给外壳的管理员模式用：库里的课件都能搜到，不受可见性限制。
+func (s *Server) handleAdminSearch(w http.ResponseWriter, r *http.Request) {
+	s.search(w, r, true)
+}
+
+func (s *Server) search(w http.ResponseWriter, r *http.Request, includePrivate bool) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if utf8.RuneCountInString(q) > 100 {
 		writeErr(w, http.StatusBadRequest, "bad_request", "关键词不能超过 100 字符")
@@ -146,7 +155,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]searchItem, 0, len(hits))
 	for _, h := range hits {
-		if !db.EffectivePublic(byID, h.FolderID) {
+		if !includePrivate && !db.EffectivePublic(byID, h.FolderID) {
 			continue
 		}
 		items = append(items, searchItem{

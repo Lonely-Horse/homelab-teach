@@ -31,7 +31,11 @@ type testEnv struct {
 	base   string
 	client *http.Client
 	store  *db.Store
+	dbPath string
 }
+
+// testLessonGuide 是给测试用的规范替身：真实内容由 main 用 go:embed 注入。
+const testLessonGuide = "# 课件写作规范\n\n单文件 HTML；meta lesson；QS 数组；调 window.__teach.report。\n\n<style>/* 样式必须内联 */</style>\n"
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
@@ -47,7 +51,6 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	cfg := &config.Config{
 		Addr:         "127.0.0.1:0",
-		Origin:       "http://app.test",
 		DBPath:       dbPath,
 		DevMode:      true,
 		AdminSaltB64: base64.StdEncoding.EncodeToString(salt),
@@ -68,7 +71,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	handler := server.New(cfg, store, os.DirFS("../../web"), logger).Handler()
+	handler := server.New(cfg, store, os.DirFS("../../web"), testLessonGuide, logger).Handler()
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 
@@ -83,7 +86,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		},
 	}
 
-	return &testEnv{t: t, base: ts.URL, client: client, store: store}
+	return &testEnv{t: t, base: ts.URL, client: client, store: store, dbPath: dbPath}
 }
 
 func (e *testEnv) request(method, path string, body io.Reader, headers map[string]string) *http.Response {
@@ -174,8 +177,8 @@ func TestEndToEnd(t *testing.T) {
 	if err := e.store.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != 4 {
-		t.Fatalf("user_version = %d, want 4", version)
+	if version != 7 {
+		t.Fatalf("user_version = %d, want 7", version)
 	}
 
 	// 健康检查
@@ -196,7 +199,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("login = %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 
-	// Origin 与请求 host 一致即可登录（不要求等于写死的 siteOrigin）
+	// Origin 与请求 host 一致即可登录（不写死域名，谁被访问就认谁）
 	form := url.Values{"password": {testPassword}}
 	resp = e.request(http.MethodPost, "/admin/login", strings.NewReader(form.Encode()), map[string]string{
 		"Content-Type":    "application/x-www-form-urlencoded",
@@ -336,8 +339,15 @@ func TestEndToEnd(t *testing.T) {
 	if got := cw.Header.Get("Content-Security-Policy"); got != "frame-ancestors 'self'" {
 		t.Fatalf("courseware CSP = %q", got)
 	}
-	if got := readAll(t, cw); got != html {
-		t.Fatalf("courseware body changed")
+	got := readAll(t, cw)
+	if !strings.Contains(got, "window.__teach") {
+		t.Fatalf("courseware body missing injected quiz runtime")
+	}
+	if !strings.Contains(got, "单链表的每个节点只保存指向下一个节点的指针。") {
+		t.Fatalf("courseware body lost original content")
+	}
+	if head := strings.Index(got, "</head>"); head < 0 || strings.Index(got, "window.__teach") > head {
+		t.Fatalf("quiz runtime must be injected into <head>")
 	}
 
 	// 路径穿越
@@ -363,9 +373,21 @@ func TestEndToEnd(t *testing.T) {
 	}
 	decode(t, resp, &privPage)
 
+	// 私有课件：匿名 404，带管理员会话可以内联阅读（外壳里点开就是这条路）。
+	anonCW, err := http.Get(e.base + "/f/" + itoa(priv.ID) + "/secret.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = anonCW.Body.Close() }()
+	if anonCW.StatusCode != http.StatusNotFound {
+		t.Fatalf("anonymous private courseware = %d, want 404", anonCW.StatusCode)
+	}
 	cw = e.request(http.MethodGet, "/f/"+itoa(priv.ID)+"/secret.html", nil, nil)
-	if cw.StatusCode != 404 {
-		t.Fatalf("private courseware = %d, want 404", cw.StatusCode)
+	if cw.StatusCode != http.StatusOK {
+		t.Fatalf("admin private courseware = %d, want 200", cw.StatusCode)
+	}
+	if got := readAll(t, cw); !strings.Contains(got, "window.__teach") {
+		t.Fatal("private courseware missing injected runtime")
 	}
 
 	resp = e.request(http.MethodGet, "/admin/api/pages/"+privPage.ID+"/preview", nil, nil)
@@ -381,12 +403,17 @@ func TestEndToEnd(t *testing.T) {
 	if cw.StatusCode != 200 {
 		t.Fatalf("signed courseware = %d", cw.StatusCode)
 	}
-	// 篡改签名
+	// 篡改签名：签名只对匿名请求生效（带会话时本来就能读），所以这里不能带 cookie。
 	q := u.Query()
 	q.Set("t", strings.Repeat("0", 64))
-	cw = e.request(http.MethodGet, u.Path+"?"+q.Encode(), nil, nil)
-	if cw.StatusCode != 404 {
-		t.Fatalf("tampered signature = %d, want 404", cw.StatusCode)
+	badURL := e.base + u.Path + "?" + q.Encode()
+	anonBad, err := http.Get(badURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = anonBad.Body.Close() }()
+	if anonBad.StatusCode != http.StatusNotFound {
+		t.Fatalf("tampered signature (anonymous) = %d, want 404", anonBad.StatusCode)
 	}
 
 	// 后台预览跳转（<a target=_blank> 用，避免 window.open 被拦截）

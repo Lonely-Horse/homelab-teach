@@ -5,19 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"homelab-teach/internal/db"
 )
 
 type adminFolder struct {
-	ID        int64  `json:"id"`
-	ParentID  int64  `json:"parent_id"`
-	Name      string `json:"name"`
-	IsPublic  any    `json:"is_public"`
-	Sort      int64  `json:"sort"`
-	PageCount int    `json:"page_count"`
+	ID          int64  `json:"id"`
+	ParentID    int64  `json:"parent_id"`
+	Name        string `json:"name"`
+	IsPublic    any    `json:"is_public"`
+	Sort        int64  `json:"sort"`
+	PageCount   int    `json:"page_count"`
+	RecordCount int    `json:"record_count"`
 }
 
 type folderResponse struct {
@@ -47,6 +50,13 @@ func (s *Server) handleAdminTree(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "统计课件数失败", err)
 		return
 	}
+	// 记录数按子树累加：删除确认要显示「将同时删除 N 条学习记录」。
+	recordCounts, err := s.store.LearningRecordCounts(ctx, s.store.DB)
+	if err != nil {
+		s.internal(w, "统计学习记录失败", err)
+		return
+	}
+	subtreeRecords := subtreeSums(folders, recordCounts)
 
 	out := make([]adminFolder, 0, len(folders))
 	for _, f := range folders {
@@ -54,12 +64,13 @@ func (s *Server) handleAdminTree(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		out = append(out, adminFolder{
-			ID:        f.ID,
-			ParentID:  f.ParentID,
-			Name:      f.Name,
-			IsPublic:  publicValue(f.IsPublic),
-			Sort:      f.Sort,
-			PageCount: counts[f.ID],
+			ID:          f.ID,
+			ParentID:    f.ParentID,
+			Name:        f.Name,
+			IsPublic:    publicValue(f.IsPublic),
+			Sort:        f.Sort,
+			PageCount:   counts[f.ID],
+			RecordCount: subtreeRecords[f.ID],
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"root": 1, "folders": out})
@@ -205,6 +216,24 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, id i
 	}
 
 	if r.URL.Query().Get("recursive") == "1" {
+		// 递归删除会把子树里的课件一起硬删；先逐个归档，任何一个失败就整单取消。
+		pageIDs, err := s.store.PageIDsInSubtree(ctx, s.store.DB, id)
+		if err != nil {
+			s.internal(w, "统计子树课件失败", err)
+			return
+		}
+		for _, pid := range pageIDs {
+			if _, err := s.store.ArchivePage(ctx, s.store.DB, s.dataDir(), pid, "admin", time.Now()); err != nil {
+				s.internal(w, "归档课件失败，已取消删除", err)
+				return
+			}
+		}
+
+		records, err := s.store.LearningRecordCountInSubtree(ctx, s.store.DB, id)
+		if err != nil {
+			s.internal(w, "统计学习记录失败", err)
+			return
+		}
 		folders, pages, err := s.store.DeleteFolderTree(ctx, id)
 		if errors.Is(err, db.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, "folder_not_found", "文件夹不存在")
@@ -214,10 +243,13 @@ func (s *Server) handleDeleteFolder(w http.ResponseWriter, r *http.Request, id i
 			s.internal(w, "递归删除文件夹失败", err)
 			return
 		}
-		s.log.Info("递归删除文件夹", "id", id, "folders", folders, "pages", pages)
+		s.log.Info("递归删除文件夹", "id", id, "folders", folders, "pages", pages,
+			"records", records, "archived_pages", len(pageIDs))
 		writeJSON(w, http.StatusOK, map[string]any{
 			"deleted_folders": folders,
 			"deleted_pages":   pages,
+			"deleted_records": records,
+			"archived_pages":  len(pageIDs),
 		})
 		return
 	}
@@ -296,4 +328,39 @@ func parsePublic(raw json.RawMessage) (set bool, val *int, ok bool) {
 		}
 	}
 	return false, nil, false
+}
+
+// subtreeSums 把「每个目录自己的计数」累加成「包含后代的计数」。
+// 深度由父链长度算出（上限 64），从深到浅累加，一次遍历就够。
+func subtreeSums(folders []db.Folder, own map[int64]int) map[int64]int {
+	parent := make(map[int64]int64, len(folders))
+	out := make(map[int64]int, len(folders))
+	depth := make(map[int64]int, len(folders))
+	for _, f := range folders {
+		parent[f.ID] = f.ParentID
+		out[f.ID] = own[f.ID]
+
+		d, id := 0, f.ID
+		for d < 64 {
+			p, ok := parent[id]
+			if !ok || p == 0 || p == id {
+				break
+			}
+			id = p
+			d++
+		}
+		depth[f.ID] = d
+	}
+
+	ids := make([]int64, 0, len(folders))
+	for _, f := range folders {
+		ids = append(ids, f.ID)
+	}
+	sort.Slice(ids, func(i, j int) bool { return depth[ids[i]] > depth[ids[j]] })
+	for _, id := range ids {
+		if p := parent[id]; p != 0 && p != id {
+			out[p] += out[id]
+		}
+	}
+	return out
 }

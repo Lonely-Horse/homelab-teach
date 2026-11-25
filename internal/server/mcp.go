@@ -34,11 +34,13 @@ func newMCPEndpoint(s *Server) *mcpEndpoint {
 		Name:    "homelab-teach",
 		Version: "1.0.0",
 	}, &mcp.ServerOptions{
-		Logger:       s.log,
-		Instructions: "Manage course folders and single-file HTML lessons under this token's root folder. Call list_folders or search_lessons first, then reuse an existing path; do not invent near-duplicate folder names. Lessons are discoverable through list_lessons and search_lessons, and each result reports source: lessons with source=admin were uploaded by a human and are read-only for MCP -- they cannot be overwritten, renamed, moved or deleted. Only lessons with source=mcp can be managed. Folders created by MCP are private by default (they do not inherit the parent) and can be switched with set_folder_visibility, but only when their subtree contains no admin lesson.",
+		Logger: s.log,
+		Instructions: "Manage course folders and single-file HTML lessons under this token's root folder. Call list_folders or search_lessons first, then reuse an existing path; do not invent near-duplicate folder names. Lessons are discoverable through list_lessons and search_lessons, and each result reports source. A token whose root is the site root (\"/\") acts as a second admin: it can overwrite, rename, move and delete any lesson, including ones uploaded by the human, because the previous content is kept as a revision and every delete is archived to data/trash before it happens. A token scoped to a sub-folder can only manage lessons with source=mcp; human-uploaded lessons are read-only for it. Folders created by MCP are private by default (they do not inherit the parent) and can be switched with set_folder_visibility, but only when their subtree contains no admin lesson. A folder whose MISSION is set by the human is a course root: use get_course_meta to read its MISSION, notes and recent learning records, set_course_meta to update the notes (MISSION is human-only), and append_learning_record / list_learning_records to keep the study log. Learning records are append-only: there is no tool to edit or delete them." +
+			"\n\n" + lessonGuideBrief,
 	})
 
 	registerMCPTools(mcpServer, s)
+	registerGuideResource(mcpServer, s)
 
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		return mcpServer
@@ -58,6 +60,18 @@ func newMCPEndpoint(s *Server) *mcpEndpoint {
 	})
 
 	core := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 工具返回的绝对链接由请求本身推出来，不写死域名：
+		// 反代没透传这些头时，用本次连接实际用的 Host/协议兜底。
+		if r.Header.Get("X-Forwarded-Host") == "" {
+			r.Header.Set("X-Forwarded-Host", r.Host)
+		}
+		if r.Header.Get("X-Forwarded-Proto") == "" {
+			if r.TLS != nil {
+				r.Header.Set("X-Forwarded-Proto", "https")
+			} else {
+				r.Header.Set("X-Forwarded-Proto", "http")
+			}
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, mcpMaxBodyBytes)
 		if strings.HasPrefix(r.URL.Path, "/sse") {
 			sse.ServeHTTP(w, r)
@@ -87,7 +101,8 @@ func (s *Server) verifyMCPToken(ctx context.Context, token string, _ *http.Reque
 	if t.RevokedAt != 0 {
 		return nil, fmt.Errorf("%w: token revoked", sdkAuth.ErrInvalidToken)
 	}
-	if t.ExpiresAt == 0 || now >= t.ExpiresAt {
+	// ExpiresAt == 0 表示永不过期（用户显式建的长期 token）。
+	if t.ExpiresAt != 0 && now >= t.ExpiresAt {
 		return nil, fmt.Errorf("%w: token expired", sdkAuth.ErrInvalidToken)
 	}
 
@@ -95,9 +110,16 @@ func (s *Server) verifyMCPToken(ctx context.Context, token string, _ *http.Reque
 		_ = s.store.TouchMCPToken(ctx, s.store.DB, t.ID, now)
 	}
 
+	// SDK 的 Bearer 中间件要求 Expiration 必须是「未来时间」，零值会被当成
+	// “missing expiration” 拒掉。永不过期的 token 在库里是 0，这里给一个
+	// 远未来时间只为过 SDK 那道检查；真正的判定在上面的 DB 字段上。
+	exp := time.Unix(t.ExpiresAt, 0)
+	if t.ExpiresAt == 0 {
+		exp = time.Now().Add(100 * 365 * 24 * time.Hour)
+	}
 	return &sdkAuth.TokenInfo{
 		Scopes:     teachAuth.ParseScopes(t.Scopes),
-		Expiration: time.Unix(t.ExpiresAt, 0),
+		Expiration: exp,
 		UserID:     t.ID,
 		Extra: map[string]any{
 			"token_id":       t.ID,
@@ -135,6 +157,29 @@ func requireScope(ti *sdkAuth.TokenInfo, scope string) error {
 		}
 	}
 	return fmt.Errorf("insufficient scope: %s required", scope)
+}
+
+// mcpBaseURL 拼可点击的绝对链接：配置了站点地址就用它（生产唯一真相），
+// 没配就从本次 MCP 请求的 X-Forwarded-Host/Proto 推导。
+func (s *Server) mcpBaseURL(req *mcp.CallToolRequest) string {
+	if s.cfg != nil && s.cfg.Origin != "" {
+		return s.cfg.Origin
+	}
+	if req == nil || req.Extra == nil || req.Extra.Header == nil {
+		return ""
+	}
+	host := strings.TrimSpace(req.Extra.Header.Get("X-Forwarded-Host"))
+	if i := strings.IndexByte(host, ','); i >= 0 {
+		host = strings.TrimSpace(host[:i])
+	}
+	if host == "" {
+		return ""
+	}
+	proto := strings.ToLower(strings.TrimSpace(req.Extra.Header.Get("X-Forwarded-Proto")))
+	if proto != "https" {
+		proto = "http"
+	}
+	return proto + "://" + host
 }
 
 func mcpClientIP(req *mcp.CallToolRequest) string {
@@ -207,6 +252,12 @@ func (s *Server) resolveFolder(ctx context.Context, q db.Querier, rootID int64, 
 		err := q.QueryRowContext(ctx,
 			`SELECT id FROM folders WHERE parent_id = ? AND name = ?`, cur, name).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
+			// 子目录 token 最常见的困惑就是「看得见别人目录、写不进去」。
+			// 直接把根目录名字写进错误里，AI 才知道是权限边界而不是路径打错。
+			if rootID != 1 {
+				return nil, fmt.Errorf("%w: %s (this token is rooted at %q; only a site-root token can reach it)",
+					errMCPFolderNotFound, strings.Join(segs, "/"), root.Name)
+			}
 			return nil, fmt.Errorf("%w: %s", errMCPFolderNotFound, strings.Join(segs, "/"))
 		}
 		if err != nil {

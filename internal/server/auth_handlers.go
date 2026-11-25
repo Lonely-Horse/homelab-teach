@@ -2,14 +2,36 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
+
+// safeNext 只接受本站路径，避免 ?next= 变成开放重定向。
+// 课件页在 #/f/... 这种 hash 路由上，所以允许任意以 / 开头的本地路径。
+func safeNext(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 512 {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
+		return ""
+	}
+	if strings.ContainsAny(raw, "\\\r\n") {
+		return ""
+	}
+	return raw
+}
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		if _, ok := s.auth.Authenticate(w, r); ok {
+			if next := safeNext(r.URL.Query().Get("next")); next != "" {
+				http.Redirect(w, r, next, http.StatusSeeOther)
+				return
+			}
 			http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 			return
 		}
@@ -40,11 +62,17 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	password := r.PostForm.Get("password")
+	// 失败后也要带着 next 回去，否则第二次登录就丢了回跳目标。
+	next := safeNext(r.PostForm.Get("next"))
 
 	if !s.auth.CheckPassword(password) {
 		s.auth.Limiter().Fail(ip)
 		s.log.Warn("login failed", "ip", ip, "ua", r.UserAgent())
-		http.Redirect(w, r, "/admin/login?e=1", http.StatusSeeOther)
+		target := "/admin/login?e=1"
+		if next != "" {
+			target += "&next=" + url.QueryEscape(next)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
 	}
 
@@ -59,6 +87,10 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.auth.SetCookie(w, token)
+	if next != "" {
+		http.Redirect(w, r, next, http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, "/admin/", http.StatusSeeOther)
 }
 

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	sdkAuth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -122,11 +124,12 @@ type listLessonsOutput struct {
 
 type deleteLessonInput struct {
 	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; empty means the token root"`
-	Filename   string `json:"filename" jsonschema:"HTML filename to delete; only lessons with source=mcp can be deleted"`
+	Filename   string `json:"filename" jsonschema:"HTML filename to delete; site-root tokens can delete any lesson, folder-scoped tokens only source=mcp"`
 }
 
 type deleteLessonOutput struct {
 	Status     string `json:"status"`
+	ArchivedTo string `json:"archived_to,omitempty"`
 	PageID     string `json:"page_id"`
 	FolderPath string `json:"folder_path"`
 	Filename   string `json:"filename"`
@@ -134,7 +137,7 @@ type deleteLessonOutput struct {
 
 type renameLessonInput struct {
 	FolderPath  string `json:"folder_path" jsonschema:"folder path relative to the token root; empty means the token root"`
-	Filename    string `json:"filename" jsonschema:"current HTML filename; only lessons with source=mcp can be renamed"`
+	Filename    string `json:"filename" jsonschema:"current HTML filename; site-root tokens can rename any lesson, folder-scoped tokens only source=mcp"`
 	NewFilename string `json:"new_filename" jsonschema:"new HTML filename ending in .html or .htm; must not already exist in the same folder"`
 }
 
@@ -149,7 +152,7 @@ type renameLessonOutput struct {
 
 type moveLessonInput struct {
 	FolderPath   string `json:"folder_path" jsonschema:"current folder path relative to the token root; empty means the token root"`
-	Filename     string `json:"filename" jsonschema:"HTML filename; only lessons with source=mcp can be moved"`
+	Filename     string `json:"filename" jsonschema:"HTML filename; site-root tokens can move any lesson, folder-scoped tokens only source=mcp"`
 	ToFolderPath string `json:"to_folder_path" jsonschema:"destination folder path relative to the token root; missing folders are created when the token has folders:create"`
 }
 
@@ -186,6 +189,153 @@ type searchLessonsOutput struct {
 	Query   string           `json:"query"`
 	Count   int              `json:"count"`
 	Lessons []searchedLesson `json:"lessons"`
+}
+
+type getLessonInput struct {
+	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; empty means the token root"`
+	Filename   string `json:"filename" jsonschema:"HTML filename of the lesson"`
+}
+
+type getLessonOutput struct {
+	PageID    string `json:"page_id"`
+	FolderID  int64  `json:"folder_id"`
+	Filename  string `json:"filename"`
+	Title     string `json:"title"`
+	BodyText  string `json:"body_text"`
+	BodyBytes int    `json:"body_bytes"`
+	// Note 只在正文为空/极少时出现：课件用 JS 渲染内容时，纯文本提取拿不到多少东西，
+	// 说清楚比返回空字符串更有用。
+	Note string `json:"note,omitempty"`
+}
+
+type listQuizMistakesInput struct {
+	FolderPath string `json:"folder_path,omitempty" jsonschema:"folder path relative to the token root; empty means the whole token root"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"maximum mistakes, 1-100; defaults to 20"`
+}
+
+type quizMistake struct {
+	PageID      string   `json:"page_id"`
+	FolderID    int64    `json:"folder_id"`
+	Filename    string   `json:"filename"`
+	Title       string   `json:"title"`
+	QID         string   `json:"qid"`
+	Question    string   `json:"question"`
+	Options     []string `json:"options"`
+	AnswerIndex int      `json:"answer_index"`
+	Attempts    int      `json:"attempts"`
+	Wrongs      int      `json:"wrongs"`
+	LastAt      int64    `json:"last_at"`
+}
+
+type listQuizMistakesOutput struct {
+	Count    int           `json:"count"`
+	Mistakes []quizMistake `json:"mistakes"`
+}
+
+type getCourseMetaInput struct {
+	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; empty means the token root. A course root or any folder inside it works"`
+}
+
+type courseRecord struct {
+	ID        int64  `json:"id"`
+	Author    string `json:"author"`
+	Body      string `json:"body"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type getCourseMetaOutput struct {
+	FolderID       int64          `json:"folder_id"`
+	FolderPath     string         `json:"folder_path"`
+	CourseFolderID int64          `json:"course_folder_id"`
+	CoursePath     string         `json:"course_path"`
+	Mission        string         `json:"mission"`
+	Notes          string         `json:"notes"`
+	NotesBy        string         `json:"notes_by"`
+	UpdatedAt      int64          `json:"updated_at"`
+	Records        []courseRecord `json:"records"`
+}
+
+type setCourseMetaInput struct {
+	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; the folder must be a course root or live inside one"`
+	Notes      string `json:"notes" jsonschema:"new course notes, up to 8000 characters; replaces the previous notes"`
+	// 传了 mission 就直接拒绝：MISSION 只能由人在后台写。
+	Mission *string `json:"mission,omitempty" jsonschema:"do not send this: MISSION is human-only and sending it fails the call"`
+}
+
+type setCourseMetaOutput struct {
+	Status         string `json:"status"`
+	CourseFolderID int64  `json:"course_folder_id"`
+	CoursePath     string `json:"course_path"`
+	Notes          string `json:"notes"`
+	NotesBy        string `json:"notes_by"`
+	UpdatedAt      int64  `json:"updated_at"`
+}
+
+type appendLearningRecordInput struct {
+	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; records are attached to the course root of this folder"`
+	Body       string `json:"body" jsonschema:"what was studied and where it got stuck, up to 8000 characters; records are append-only"`
+}
+
+type appendLearningRecordOutput struct {
+	ID             int64  `json:"id"`
+	Author         string `json:"author"`
+	CourseFolderID int64  `json:"course_folder_id"`
+	CoursePath     string `json:"course_path"`
+	CreatedAt      int64  `json:"created_at"`
+}
+
+type listLearningRecordsInput struct {
+	FolderPath string `json:"folder_path,omitempty" jsonschema:"folder path relative to the token root; empty means the token root"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"maximum records, 1-100; defaults to 20"`
+}
+
+type getLessonGuideInput struct{}
+
+type getLessonGuideOutput struct {
+	Guide string `json:"guide"`
+	URI   string `json:"uri"`
+	Bytes int    `json:"bytes"`
+}
+
+type listLessonRevisionsInput struct {
+	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; empty means the token root"`
+	Filename   string `json:"filename" jsonschema:"HTML filename; site-root tokens can read revisions of any lesson, folder-scoped tokens only source=mcp"`
+}
+
+type lessonRevision struct {
+	ID        int64  `json:"id"`
+	Title     string `json:"title"`
+	Size      int64  `json:"size"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+type listLessonRevisionsOutput struct {
+	PageID   string           `json:"page_id"`
+	Filename string           `json:"filename"`
+	Title    string           `json:"title"`
+	Items    []lessonRevision `json:"items"`
+}
+
+type restoreLessonRevisionInput struct {
+	FolderPath string `json:"folder_path" jsonschema:"folder path relative to the token root; empty means the token root"`
+	Filename   string `json:"filename" jsonschema:"HTML filename; site-root tokens can restore any lesson, folder-scoped tokens only source=mcp"`
+	RevisionID int64  `json:"revision_id" jsonschema:"revision id from list_lesson_revisions"`
+}
+
+type restoreLessonRevisionOutput struct {
+	Status     string `json:"status"`
+	PageID     string `json:"page_id"`
+	Filename   string `json:"filename"`
+	Title      string `json:"title"`
+	RevisionID int64  `json:"revision_id"`
+	RestoredAt int64  `json:"restored_at"`
+}
+
+type listLearningRecordsOutput struct {
+	CourseFolderID int64          `json:"course_folder_id"`
+	CoursePath     string         `json:"course_path"`
+	Count          int            `json:"count"`
+	Records        []courseRecord `json:"records"`
 }
 
 type setFolderVisibilityInput struct {
@@ -274,7 +424,7 @@ func registerMCPTools(server *mcp.Server, s *Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delete_lesson",
 		Title:       "Delete lesson",
-		Description: "Permanently delete one lesson. Only lessons with source=mcp can be deleted; lessons uploaded by the admin are refused. Call search_lessons or list_lessons first to confirm the file.",
+		Description: "Delete one lesson. A site-root token can delete any lesson (the content is archived to data/trash first); a folder-scoped token can only delete lessons with source=mcp. Call search_lessons or list_lessons first to confirm the file.",
 		Annotations: &mcp.ToolAnnotations{
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
@@ -285,7 +435,7 @@ func registerMCPTools(server *mcp.Server, s *Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "rename_lesson",
 		Title:       "Rename lesson",
-		Description: "Rename a lesson file inside the same folder. Only lessons with source=mcp can be renamed. The new filename must not collide with an existing file in that folder.",
+		Description: "Rename a lesson file inside the same folder. Site-root tokens can rename any lesson; folder-scoped tokens only lessons with source=mcp. The new filename must not collide with an existing file in that folder.",
 		Annotations: &mcp.ToolAnnotations{
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
@@ -296,7 +446,7 @@ func registerMCPTools(server *mcp.Server, s *Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "move_lesson",
 		Title:       "Move lesson",
-		Description: "Move a lesson to another folder under the token root, creating missing folders when allowed. Only lessons with source=mcp can be moved. Destination must not already contain the same filename.",
+		Description: "Move a lesson to another folder under the token root, creating missing folders when allowed. Site-root tokens can move any lesson; folder-scoped tokens only lessons with source=mcp. Destination must not already contain the same filename.",
 		Annotations: &mcp.ToolAnnotations{
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
@@ -314,6 +464,109 @@ func registerMCPTools(server *mcp.Server, s *Server) {
 			DestructiveHint: boolPtr(true),
 		},
 	}, s.mcpSetFolderVisibility)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_lesson",
+		Title:       "Get lesson body text",
+		Description: "Read the readable body of one lesson as plain text: scripts, styles and HTML tags are stripped and the text is capped at 200KB. Never returns HTML. Requires a token with the lessons:content scope; every call is written to the audit log. Use search_lessons or list_lessons first to get the exact folder_path and filename.",
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpGetLesson)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "list_quiz_mistakes",
+		Title:       "List quiz mistakes",
+		Description: "List questions whose most recent attempt was wrong, aggregated per lesson and question: wrong count, question text snapshot, options and the index of the correct option. Ordering is most-wrong first, then longest since the last attempt. Use it to decide what to review; use get_lesson to read the explanation around a question. Questions answered correctly on the latest attempt are excluded.",
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpListQuizMistakes)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_course_meta",
+		Title:       "Get course status",
+		Description: "Read the course status of the folder's course root: MISSION (set by the human), notes (last writer in notes_by), and the 5 most recent learning records. A folder only belongs to a course after the human writes a MISSION on it or on one of its ancestors. Reading progress is not exposed here.",
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpGetCourseMeta)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "set_course_meta",
+		Title:       "Set course notes",
+		Description: "Replace the course notes of the course root that the folder belongs to. MISSION cannot be written: sending a mission field fails with 'mission is human-only'. Notes are capped at 8000 characters and the last writer is recorded as ai.",
+		Annotations: &mcp.ToolAnnotations{
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpSetCourseMeta)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "append_learning_record",
+		Title:       "Append learning record",
+		Description: "Append one learning record (author=ai) to the course root of the folder. Records are append-only by design: there is no tool to edit or delete one. Use it after a study session to capture what was studied and where it got stuck, in the user's own words.",
+		Annotations: &mcp.ToolAnnotations{
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpAppendLearningRecord)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "list_learning_records",
+		Title:       "List learning records",
+		Description: "List the learning records of the folder's course root, newest first. Defaults to 20 and caps at 100. Each record reports its author (human or ai) and creation time.",
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpListLearningRecords)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_lesson_guide",
+		Title:       "Get lesson writing guide",
+		Description: "Return the full lesson writing guide (single-file HTML, inline CSS/JS, meta lesson number, QS question array, window.__teach.report hook, step-through animation, self-check list). Read it before writing or rewriting a lesson; do not rely on memory. The same text is also available as resource teach://guide/lesson-format.",
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpGetLessonGuide)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "list_lesson_revisions",
+		Title:       "List lesson revisions",
+		Description: "List the recent saved versions (up to 3) of a lesson: id, title, size and time. Site-root tokens can read revisions of any lesson; folder-scoped tokens only lessons with source=mcp. Use it before restoring, then call restore_lesson_revision.",
+		Annotations: &mcp.ToolAnnotations{
+			ReadOnlyHint:    true,
+			IdempotentHint:  true,
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpListLessonRevisions)
+
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "restore_lesson_revision",
+		Title:       "Restore lesson revision",
+		Description: "Restore a lesson to one of its saved versions. The current content is snapshotted first, so restoring is reversible. Site-root tokens can restore any lesson; folder-scoped tokens only lessons with source=mcp.",
+		Annotations: &mcp.ToolAnnotations{
+			OpenWorldHint:   boolPtr(false),
+			DestructiveHint: boolPtr(false),
+		},
+	}, s.mcpRestoreLessonRevision)
 }
 
 func (s *Server) mcpListFolders(ctx context.Context, req *mcp.CallToolRequest, in listFoldersInput) (*mcp.CallToolResult, listFoldersOutput, error) {
@@ -497,7 +750,7 @@ func (s *Server) mcpUploadLesson(ctx context.Context, req *mcp.CallToolRequest, 
 		return nil, uploadLessonOutput{}, err
 	}
 
-	status, meta, err := s.ingestPage(ctx, tx, folder.ID, in.Filename, raw, prep, sort, db.SourceMCP)
+	status, meta, err := s.ingestPage(ctx, tx, folder.ID, in.Filename, raw, prep, sort, db.SourceMCP, siteAdminToken(ti))
 	if err != nil {
 		return nil, uploadLessonOutput{}, err
 	}
@@ -525,7 +778,7 @@ func (s *Server) mcpUploadLesson(ctx context.Context, req *mcp.CallToolRequest, 
 		SHA256:          meta.SHA256,
 		Sort:            meta.Sort,
 		EffectivePublic: effective,
-		URL:             s.cfg.Origin + pageURL(meta.FolderID, meta.Filename),
+		URL:             s.mcpBaseURL(req) + pageURL(meta.FolderID, meta.Filename),
 		CreatedFolders:  created,
 	}
 	if status == "skipped" && meta.Filename != in.Filename {
@@ -619,7 +872,7 @@ func (s *Server) mcpUploadLessons(ctx context.Context, req *mcp.CallToolRequest,
 		Files:          make([]uploadedFileInfo, 0, len(in.Files)),
 	}
 	for i, f := range in.Files {
-		status, meta, err := s.ingestPage(ctx, tx, folder.ID, f.Filename, []byte(f.HTML), preps[i], sorts[i], db.SourceMCP)
+		status, meta, err := s.ingestPage(ctx, tx, folder.ID, f.Filename, []byte(f.HTML), preps[i], sorts[i], db.SourceMCP, siteAdminToken(ti))
 		if err != nil {
 			return nil, uploadLessonsOutput{}, fmt.Errorf("file %q: %w", f.Filename, err)
 		}
@@ -703,7 +956,7 @@ func (s *Server) mcpListLessons(ctx context.Context, req *mcp.CallToolRequest, i
 			SHA256:    p.SHA256,
 			Sort:      p.Sort,
 			UpdatedAt: p.UpdatedAt,
-			URL:       s.cfg.Origin + pageURL(p.FolderID, p.Filename),
+			URL:       s.mcpBaseURL(req) + pageURL(p.FolderID, p.Filename),
 		})
 	}
 
@@ -766,7 +1019,7 @@ func (s *Server) mcpSearchLessons(ctx context.Context, req *mcp.CallToolRequest,
 			Size:       p.Size,
 			SHA256:     p.SHA256,
 			UpdatedAt:  p.UpdatedAt,
-			URL:        s.cfg.Origin + pageURL(p.FolderID, p.Filename),
+			URL:        s.mcpBaseURL(req) + pageURL(p.FolderID, p.Filename),
 		})
 	}
 
@@ -793,11 +1046,18 @@ func (s *Server) resolveLesson(ctx context.Context, rootID int64, folderPath, fi
 	return p, folder, nil
 }
 
-func requireMCPLesson(p *db.PageMeta) error {
-	if p.Source != db.SourceMCP {
-		return fmt.Errorf("lesson %q was uploaded by %s; MCP can only modify lessons with source=mcp", p.Filename, p.Source)
+// siteAdminToken 判断这个 token 是不是「站点根 token」（第二管理员）。
+// 只有它才能管理 source=admin 的课件；子目录 token 仍然只能动自己写的。
+func siteAdminToken(ti *sdkAuth.TokenInfo) bool {
+	root, err := tokenRootID(ti)
+	return err == nil && root == 1
+}
+
+func requireManageableLesson(ti *sdkAuth.TokenInfo, p *db.PageMeta) error {
+	if p.Source == db.SourceMCP || siteAdminToken(ti) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("lesson %q was uploaded by %s; this token is folder-scoped, so it can only manage lessons with source=mcp (use a site-root token for full CRUD)", p.Filename, p.Source)
 }
 
 func (s *Server) mcpDeleteLesson(ctx context.Context, req *mcp.CallToolRequest, in deleteLessonInput) (*mcp.CallToolResult, deleteLessonOutput, error) {
@@ -817,8 +1077,13 @@ func (s *Server) mcpDeleteLesson(ctx context.Context, req *mcp.CallToolRequest, 
 	if err != nil {
 		return nil, deleteLessonOutput{}, err
 	}
-	if err := requireMCPLesson(p); err != nil {
+	if err := requireManageableLesson(ti, p); err != nil {
 		return nil, deleteLessonOutput{}, err
+	}
+	// 删除是不可逆的（没有回收站 UI），所以先归档再删；归档失败就不删。
+	archived, err := s.store.ArchivePage(ctx, s.store.DB, s.dataDir(), p.ID, "mcp:"+ti.UserID, time.Now())
+	if err != nil {
+		return nil, deleteLessonOutput{}, fmt.Errorf("refusing to delete: backup failed: %w", err)
 	}
 	if err := s.store.DeletePage(ctx, s.store.DB, p.ID); err != nil {
 		return nil, deleteLessonOutput{}, err
@@ -826,11 +1091,13 @@ func (s *Server) mcpDeleteLesson(ctx context.Context, req *mcp.CallToolRequest, 
 
 	out := deleteLessonOutput{
 		Status:     "deleted",
+		ArchivedTo: archived,
 		PageID:     p.ID,
 		FolderPath: strings.Trim(strings.TrimSpace(in.FolderPath), "/"),
 		Filename:   p.Filename,
 	}
-	s.log.Info("mcp_tool", "tool", "delete_lesson", "token_id", ti.UserID, "page_id", p.ID, "filename", p.Filename, "ip", mcpClientIP(req))
+	s.log.Info("mcp_tool", "tool", "delete_lesson", "token_id", ti.UserID, "page_id", p.ID,
+		"filename", p.Filename, "archived_to", archived, "ip", mcpClientIP(req))
 	return nil, out, nil
 }
 
@@ -854,7 +1121,7 @@ func (s *Server) mcpRenameLesson(ctx context.Context, req *mcp.CallToolRequest, 
 	if err != nil {
 		return nil, renameLessonOutput{}, err
 	}
-	if err := requireMCPLesson(p); err != nil {
+	if err := requireManageableLesson(ti, p); err != nil {
 		return nil, renameLessonOutput{}, err
 	}
 
@@ -884,7 +1151,7 @@ func (s *Server) mcpRenameLesson(ctx context.Context, req *mcp.CallToolRequest, 
 		FolderPath:  strings.Trim(strings.TrimSpace(in.FolderPath), "/"),
 		OldFilename: p.Filename,
 		Filename:    filename,
-		URL:         s.cfg.Origin + pageURL(folder.ID, filename),
+		URL:         s.mcpBaseURL(req) + pageURL(folder.ID, filename),
 	}
 	s.log.Info("mcp_tool", "tool", "rename_lesson", "token_id", ti.UserID, "page_id", p.ID, "old", p.Filename, "new", filename, "ip", mcpClientIP(req))
 	return nil, out, nil
@@ -907,7 +1174,7 @@ func (s *Server) mcpMoveLesson(ctx context.Context, req *mcp.CallToolRequest, in
 	if err != nil {
 		return nil, moveLessonOutput{}, err
 	}
-	if err := requireMCPLesson(p); err != nil {
+	if err := requireManageableLesson(ti, p); err != nil {
 		return nil, moveLessonOutput{}, err
 	}
 
@@ -951,7 +1218,7 @@ func (s *Server) mcpMoveLesson(ctx context.Context, req *mcp.CallToolRequest, in
 		FromFolderPath:  strings.Trim(strings.TrimSpace(in.FolderPath), "/"),
 		ToFolderPath:    strings.Trim(strings.TrimSpace(in.ToFolderPath), "/"),
 		CreatedFolders:  created,
-		URL:             s.cfg.Origin + pageURL(dest.ID, p.Filename),
+		URL:             s.mcpBaseURL(req) + pageURL(dest.ID, p.Filename),
 		EffectivePublic: false,
 	}
 	if folders, err := s.store.Folders(ctx, s.store.DB); err == nil {
@@ -1059,3 +1326,460 @@ func mcpPrepareError(code string) error {
 func boolPtr(v bool) *bool { return &v }
 
 func intPtr(v int) *int { return &v }
+
+// mcpGetLesson 读一份课件的可读正文。正文在入库时已经剥掉 script/style
+// 并截断到 200KB，这里不再二次处理，也不返回 HTML。
+func (s *Server) mcpGetLesson(ctx context.Context, req *mcp.CallToolRequest, in getLessonInput) (*mcp.CallToolResult, getLessonOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, getLessonOutput{}, err
+	}
+	if err := requireScope(ti, "lessons:content"); err != nil {
+		// 直接把「怎么开这个权限」告诉 AI，它才能转述给人，而不是只说 401。
+		return nil, getLessonOutput{}, errors.New("this tool needs the lessons:content scope; create a token with -mcp-token-scopes '...lessons:content' and -mcp-token-days 30 (max), then use that token")
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, getLessonOutput{}, err
+	}
+
+	filename := strings.TrimSpace(in.Filename)
+	if !validFilename(filename) {
+		return nil, getLessonOutput{}, errors.New("invalid filename")
+	}
+	folder, err := s.resolveFolder(ctx, s.store.DB, rootID, in.FolderPath, false, nil)
+	if err != nil {
+		return nil, getLessonOutput{}, err
+	}
+	page, err := s.store.PageContent(ctx, s.store.DB, folder.ID, filename)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, getLessonOutput{}, errors.New("lesson not found")
+	}
+	if err != nil {
+		return nil, getLessonOutput{}, err
+	}
+
+	// 审计失败不阻断读取（正文已经拿到，挡回去只会让 AI 重试），但必须留日志。
+	if err := s.store.InsertAudit(ctx, s.store.DB, ti.UserID, "get_lesson", page.ID, time.Now().Unix()); err != nil {
+		s.log.Error("写入读正文审计失败", "err", err, "page_id", page.ID, "token_id", ti.UserID)
+	}
+
+	note := ""
+	if utf8.RuneCountInString(page.BodyText) < 40 {
+		note = "几乎没取到静态文本：正文可能是用 JavaScript 渲染的（script/style 会被剥掉）。题目内容在脚本里，用 list_quiz_mistakes 读；完整 HTML 不通过 MCP 返回。"
+	}
+
+	s.log.Info("mcp_tool", "tool", "get_lesson", "token_id", ti.UserID, "page_id", page.ID,
+		"body_bytes", len(page.BodyText), "note", note != "", "ip", mcpClientIP(req))
+	return nil, getLessonOutput{
+		PageID:    page.ID,
+		FolderID:  page.FolderID,
+		Filename:  page.Filename,
+		Title:     page.Title,
+		BodyText:  page.BodyText,
+		BodyBytes: len(page.BodyText),
+		Note:      note,
+	}, nil
+}
+
+// mcpListQuizMistakes 只读错题：最近一次答错的才出现，按错误次数和间隔排序。
+func (s *Server) mcpListQuizMistakes(ctx context.Context, req *mcp.CallToolRequest, in listQuizMistakesInput) (*mcp.CallToolResult, listQuizMistakesOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, listQuizMistakesOutput{}, err
+	}
+	if err := requireScope(ti, "lessons:read"); err != nil {
+		return nil, listQuizMistakesOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, listQuizMistakesOutput{}, err
+	}
+
+	folder, err := s.resolveFolder(ctx, s.store.DB, rootID, in.FolderPath, false, nil)
+	if err != nil {
+		return nil, listQuizMistakesOutput{}, err
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	items, err := s.store.MistakesInFolder(ctx, s.store.DB, folder.ID, limit)
+	if err != nil {
+		return nil, listQuizMistakesOutput{}, err
+	}
+
+	out := listQuizMistakesOutput{Count: len(items), Mistakes: make([]quizMistake, 0, len(items))}
+	for _, it := range items {
+		opts := it.Options
+		if opts == nil {
+			opts = []string{}
+		}
+		out.Mistakes = append(out.Mistakes, quizMistake{
+			PageID:      it.PageID,
+			FolderID:    it.FolderID,
+			Filename:    it.Filename,
+			Title:       it.Title,
+			QID:         it.QID,
+			Question:    it.Question,
+			Options:     opts,
+			AnswerIndex: it.AnswerIndex,
+			Attempts:    it.Attempts,
+			Wrongs:      it.Wrongs,
+			LastAt:      it.LastAt,
+		})
+	}
+
+	s.log.Info("mcp_tool", "tool", "list_quiz_mistakes", "token_id", ti.UserID, "folder_id", folder.ID, "count", out.Count, "ip", mcpClientIP(req))
+	return nil, out, nil
+}
+
+var errNoCourseRoot = errors.New("folder is not part of a course: no MISSION on it or on any ancestor; the human sets MISSION in the admin UI")
+
+// folderRelPath 把文件夹转成相对 token 根的路径，空串表示根目录本身。
+func folderRelPath(rootID, folderID int64, byID map[int64]db.Folder) string {
+	if folderID == rootID {
+		return ""
+	}
+	parts := make([]string, 0, 8)
+	cur := folderID
+	for depth := 0; depth < 64; depth++ {
+		if cur == rootID || cur == 0 {
+			break
+		}
+		f, ok := byID[cur]
+		if !ok {
+			return ""
+		}
+		parts = append(parts, f.Name)
+		cur = f.ParentID
+	}
+	for i, j := 0, len(parts)-1; i < j; i, j = i+1, j-1 {
+		parts[i], parts[j] = parts[j], parts[i]
+	}
+	return strings.Join(parts, "/")
+}
+
+// courseRootOf 解析 folder_path 并往上找课程根；没有课程根时返回 errNoCourseRoot，
+// 让 AI 明确知道「不是有目录就有课程」。
+func (s *Server) courseRootOf(ctx context.Context, rootID int64, folderPath string) (*db.Folder, *db.Folder, *db.CourseMeta, error) {
+	folder, err := s.resolveFolder(ctx, s.store.DB, rootID, folderPath, false, nil)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	root, err := s.store.CourseRootFor(ctx, s.store.DB, folder.ID)
+	if errors.Is(err, db.ErrNotFound) {
+		return folder, nil, nil, errNoCourseRoot
+	}
+	if err != nil {
+		return folder, nil, nil, err
+	}
+	meta, err := s.store.CourseMeta(ctx, s.store.DB, root.ID)
+	if err != nil {
+		return folder, root, nil, err
+	}
+	return folder, root, meta, nil
+}
+
+func (s *Server) coursePath(ctx context.Context, rootID int64, folderID int64) string {
+	folders, err := s.store.Folders(ctx, s.store.DB)
+	if err != nil {
+		return ""
+	}
+	byID := make(map[int64]db.Folder, len(folders))
+	for _, f := range folders {
+		byID[f.ID] = f
+	}
+	return folderRelPath(rootID, folderID, byID)
+}
+
+func mcpRecords(rows []db.LearningRecord) []courseRecord {
+	out := make([]courseRecord, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, courseRecord{ID: r.ID, Author: r.Author, Body: r.Body, CreatedAt: r.CreatedAt})
+	}
+	return out
+}
+
+func (s *Server) mcpGetCourseMeta(ctx context.Context, req *mcp.CallToolRequest, in getCourseMetaInput) (*mcp.CallToolResult, getCourseMetaOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, getCourseMetaOutput{}, err
+	}
+	if err := requireScope(ti, "folders:read"); err != nil {
+		return nil, getCourseMetaOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, getCourseMetaOutput{}, err
+	}
+
+	folder, root, meta, err := s.courseRootOf(ctx, rootID, in.FolderPath)
+	if err != nil {
+		return nil, getCourseMetaOutput{}, err
+	}
+	records, err := s.store.LearningRecords(ctx, s.store.DB, root.ID, 5)
+	if err != nil {
+		return nil, getCourseMetaOutput{}, err
+	}
+
+	out := getCourseMetaOutput{
+		FolderID:       folder.ID,
+		FolderPath:     s.coursePath(ctx, rootID, folder.ID),
+		CourseFolderID: root.ID,
+		CoursePath:     s.coursePath(ctx, rootID, root.ID),
+		Mission:        meta.Mission,
+		Notes:          meta.Notes,
+		NotesBy:        meta.NotesBy,
+		UpdatedAt:      meta.UpdatedAt,
+		Records:        mcpRecords(records),
+	}
+	s.log.Info("mcp_tool", "tool", "get_course_meta", "token_id", ti.UserID, "course_folder_id", root.ID, "ip", mcpClientIP(req))
+	return nil, out, nil
+}
+
+func (s *Server) mcpSetCourseMeta(ctx context.Context, req *mcp.CallToolRequest, in setCourseMetaInput) (*mcp.CallToolResult, setCourseMetaOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, setCourseMetaOutput{}, err
+	}
+	if err := requireScope(ti, "folders:write"); err != nil {
+		return nil, setCourseMetaOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, setCourseMetaOutput{}, err
+	}
+	// MISSION 是「你这门课要什么」，只能人写；AI 传了就整次调用失败。
+	if in.Mission != nil {
+		return nil, setCourseMetaOutput{}, errors.New("mission is human-only: only the human can set MISSION in the admin UI")
+	}
+	if utf8.RuneCountInString(in.Notes) > maxNotesRunes {
+		return nil, setCourseMetaOutput{}, errors.New("notes are longer than 8000 characters")
+	}
+
+	_, root, _, err := s.courseRootOf(ctx, rootID, in.FolderPath)
+	if err != nil {
+		return nil, setCourseMetaOutput{}, err
+	}
+
+	now := time.Now().Unix()
+	if err := s.store.SaveCourseNotes(ctx, s.store.DB, root.ID, in.Notes, db.AuthorAI, now); err != nil {
+		return nil, setCourseMetaOutput{}, err
+	}
+
+	s.log.Info("mcp_tool", "tool", "set_course_meta", "token_id", ti.UserID, "course_folder_id", root.ID, "bytes", len(in.Notes), "ip", mcpClientIP(req))
+	return nil, setCourseMetaOutput{
+		Status:         "updated",
+		CourseFolderID: root.ID,
+		CoursePath:     s.coursePath(ctx, rootID, root.ID),
+		Notes:          in.Notes,
+		NotesBy:        db.AuthorAI,
+		UpdatedAt:      now,
+	}, nil
+}
+
+func (s *Server) mcpAppendLearningRecord(ctx context.Context, req *mcp.CallToolRequest, in appendLearningRecordInput) (*mcp.CallToolResult, appendLearningRecordOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, appendLearningRecordOutput{}, err
+	}
+	if err := requireScope(ti, "lessons:write"); err != nil {
+		return nil, appendLearningRecordOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, appendLearningRecordOutput{}, err
+	}
+	body := strings.TrimSpace(in.Body)
+	if body == "" {
+		return nil, appendLearningRecordOutput{}, errors.New("body is empty: nothing to record")
+	}
+	if utf8.RuneCountInString(body) > maxRecordRunes {
+		return nil, appendLearningRecordOutput{}, errors.New("body is longer than 8000 characters")
+	}
+
+	_, root, _, err := s.courseRootOf(ctx, rootID, in.FolderPath)
+	if err != nil {
+		return nil, appendLearningRecordOutput{}, err
+	}
+
+	now := time.Now().Unix()
+	id, err := s.store.InsertLearningRecord(ctx, s.store.DB, root.ID, db.AuthorAI, body, now)
+	if err != nil {
+		return nil, appendLearningRecordOutput{}, err
+	}
+
+	s.log.Info("mcp_tool", "tool", "append_learning_record", "token_id", ti.UserID, "course_folder_id", root.ID, "id", id, "ip", mcpClientIP(req))
+	return nil, appendLearningRecordOutput{
+		ID:             id,
+		Author:         db.AuthorAI,
+		CourseFolderID: root.ID,
+		CoursePath:     s.coursePath(ctx, rootID, root.ID),
+		CreatedAt:      now,
+	}, nil
+}
+
+func (s *Server) mcpListLearningRecords(ctx context.Context, req *mcp.CallToolRequest, in listLearningRecordsInput) (*mcp.CallToolResult, listLearningRecordsOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, listLearningRecordsOutput{}, err
+	}
+	if err := requireScope(ti, "folders:read"); err != nil {
+		return nil, listLearningRecordsOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, listLearningRecordsOutput{}, err
+	}
+
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	_, root, _, err := s.courseRootOf(ctx, rootID, in.FolderPath)
+	if err != nil {
+		return nil, listLearningRecordsOutput{}, err
+	}
+	rows, err := s.store.LearningRecords(ctx, s.store.DB, root.ID, limit)
+	if err != nil {
+		return nil, listLearningRecordsOutput{}, err
+	}
+
+	out := listLearningRecordsOutput{
+		CourseFolderID: root.ID,
+		CoursePath:     s.coursePath(ctx, rootID, root.ID),
+		Count:          len(rows),
+		Records:        mcpRecords(rows),
+	}
+	s.log.Info("mcp_tool", "tool", "list_learning_records", "token_id", ti.UserID, "course_folder_id", root.ID, "count", out.Count, "ip", mcpClientIP(req))
+	return nil, out, nil
+}
+
+// mcpGetLessonGuide 是 L4：任何客户端都能把规范拿到手。
+func (s *Server) mcpGetLessonGuide(ctx context.Context, req *mcp.CallToolRequest, in getLessonGuideInput) (*mcp.CallToolResult, getLessonGuideOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, getLessonGuideOutput{}, err
+	}
+	if err := requireScope(ti, "lessons:read"); err != nil {
+		return nil, getLessonGuideOutput{}, err
+	}
+	s.log.Info("mcp_tool", "tool", "get_lesson_guide", "token_id", ti.UserID, "bytes", len(s.lessonGuide), "ip", mcpClientIP(req))
+	return nil, getLessonGuideOutput{Guide: s.lessonGuide, URI: lessonGuideURI, Bytes: len(s.lessonGuide)}, nil
+}
+
+// mcpLessonForRevisions 解析路径并取出课件，同时要求 source=mcp：
+// FR-12 明确「AI 只能查看和回滚自己上传的课件」。
+func (s *Server) mcpLessonForRevisions(ctx context.Context, ti *sdkAuth.TokenInfo, rootID int64, folderPath, filename string) (*db.PageMeta, error) {
+	name := strings.TrimSpace(filename)
+	if !validFilename(name) {
+		return nil, errors.New("invalid filename")
+	}
+	folder, err := s.resolveFolder(ctx, s.store.DB, rootID, folderPath, false, nil)
+	if err != nil {
+		return nil, err
+	}
+	meta, err := s.store.PageByFolderFilename(ctx, s.store.DB, folder.ID, name)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, errors.New("lesson not found")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if meta.Source != db.SourceMCP && !siteAdminToken(ti) {
+		return nil, errors.New("this lesson was uploaded by the human; only a site-root token can inspect and restore lessons with source=mcp")
+	}
+	return meta, nil
+}
+
+func (s *Server) mcpListLessonRevisions(ctx context.Context, req *mcp.CallToolRequest, in listLessonRevisionsInput) (*mcp.CallToolResult, listLessonRevisionsOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, listLessonRevisionsOutput{}, err
+	}
+	if err := requireScope(ti, "lessons:read"); err != nil {
+		return nil, listLessonRevisionsOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, listLessonRevisionsOutput{}, err
+	}
+
+	page, err := s.mcpLessonForRevisions(ctx, ti, rootID, in.FolderPath, in.Filename)
+	if err != nil {
+		return nil, listLessonRevisionsOutput{}, err
+	}
+	revs, err := s.store.Revisions(ctx, s.store.DB, page.ID, 20)
+	if err != nil {
+		return nil, listLessonRevisionsOutput{}, err
+	}
+	out := listLessonRevisionsOutput{
+		PageID:   page.ID,
+		Filename: page.Filename,
+		Title:    page.Title,
+		Items:    make([]lessonRevision, 0, len(revs)),
+	}
+	for _, rev := range revs {
+		out.Items = append(out.Items, lessonRevision{ID: rev.ID, Title: rev.Title, Size: rev.Size, CreatedAt: rev.CreatedAt})
+	}
+	s.log.Info("mcp_tool", "tool", "list_lesson_revisions", "token_id", ti.UserID, "page_id", page.ID, "count", len(out.Items), "ip", mcpClientIP(req))
+	return nil, out, nil
+}
+
+func (s *Server) mcpRestoreLessonRevision(ctx context.Context, req *mcp.CallToolRequest, in restoreLessonRevisionInput) (*mcp.CallToolResult, restoreLessonRevisionOutput, error) {
+	ti, err := tokenInfo(req)
+	if err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+	if err := requireScope(ti, "lessons:write"); err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+	rootID, err := tokenRootID(ti)
+	if err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+
+	page, err := s.mcpLessonForRevisions(ctx, ti, rootID, in.FolderPath, in.Filename)
+	if err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+	rev, html, err := s.store.RevisionWithHTML(ctx, s.store.DB, page.ID, in.RevisionID)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, restoreLessonRevisionOutput{}, errors.New("revision not found")
+	}
+	if err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+
+	now := time.Now().Unix()
+	if err := s.store.SnapshotPage(ctx, s.store.DB, page.ID, now); err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+	if err := s.store.UpdatePageContent(ctx, s.store.DB, page.ID, rev.Title, html,
+		content.BodyText(html), rev.Size, rev.SHA256, page.Source, now); err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+	if _, err := s.store.TrimRevisions(ctx, s.store.DB, page.ID, maxRevisionsPerPage); err != nil {
+		return nil, restoreLessonRevisionOutput{}, err
+	}
+
+	s.log.Info("mcp_tool", "tool", "restore_lesson_revision", "token_id", ti.UserID, "page_id", page.ID, "revision_id", rev.ID, "ip", mcpClientIP(req))
+	return nil, restoreLessonRevisionOutput{
+		Status:     "restored",
+		PageID:     page.ID,
+		Filename:   page.Filename,
+		Title:      rev.Title,
+		RevisionID: rev.ID,
+		RestoredAt: now,
+	}, nil
+}

@@ -20,6 +20,9 @@ import (
 
 const maxPageBytes = 8 << 20
 
+// 每份课件留最近 3 版（FR-12）：够覆盖“改坏了”，体积也可控。
+const maxRevisionsPerPage = 3
+
 type preparedPage struct {
 	Title string
 	Body  string
@@ -99,7 +102,7 @@ func (s *Server) handleUploadPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, meta, err := s.ingestPage(ctx, s.store.DB, folderID, hdr.Filename, raw, prep, 0, db.SourceAdmin)
+	status, meta, err := s.ingestPage(ctx, s.store.DB, folderID, hdr.Filename, raw, prep, 0, db.SourceAdmin, true)
 	if err != nil {
 		s.internal(w, "写入课件失败", err)
 		return
@@ -247,7 +250,17 @@ func (s *Server) handlePatchPage(w http.ResponseWriter, r *http.Request, id stri
 }
 
 func (s *Server) handleDeletePage(w http.ResponseWriter, r *http.Request, id string) {
-	err := s.store.DeletePage(r.Context(), s.store.DB, id)
+	// 和 MCP 一样：先归档再删，归档失败就不删。
+	archived, err := s.store.ArchivePage(r.Context(), s.store.DB, s.dataDir(), id, "admin", time.Now())
+	if errors.Is(err, db.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "page_not_found", "课件不存在")
+		return
+	}
+	if err != nil {
+		s.internal(w, "归档课件失败，已取消删除", err)
+		return
+	}
+	err = s.store.DeletePage(r.Context(), s.store.DB, id)
 	if errors.Is(err, db.ErrNotFound) {
 		writeErr(w, http.StatusNotFound, "page_not_found", "课件不存在")
 		return
@@ -256,6 +269,7 @@ func (s *Server) handleDeletePage(w http.ResponseWriter, r *http.Request, id str
 		s.internal(w, "删除课件失败", err)
 		return
 	}
+	s.log.Info("删除课件", "page_id", id, "archived_to", archived, "ip", clientIP(r))
 	writeNoContent(w)
 }
 
@@ -305,19 +319,29 @@ func (s *Server) previewURL(p *db.PageMeta) (string, int64) {
 	return link, exp
 }
 
-func (s *Server) ingestPage(ctx context.Context, q db.Querier, folderID int64, filename string, raw []byte, prep *preparedPage, sort int64, source string) (string, *db.PageMeta, error) {
+// ingestPage 是上传/覆盖的唯一入口。
+// canManageAdmin 只有「站点根 token」（第二管理员）为 true：
+// 它允许覆盖 source=admin 的课件；普通 token 仍然只能覆盖自己写的。
+func (s *Server) ingestPage(ctx context.Context, q db.Querier, folderID int64, filename string, raw []byte, prep *preparedPage, sort int64, source string, canManageAdmin bool) (string, *db.PageMeta, error) {
 	existing, err := s.store.PageByFolderFilename(ctx, q, folderID, filename)
 	if err == nil {
 		if existing.SHA256 == prep.SHA {
 			return "skipped", existing, nil
 		}
-		// MCP 只能覆盖自己写的课件；admin 的课件必须由人先删或改名。
-		// admin 覆盖 MCP 课件是允许的，覆盖后 source 变成 admin。
-		if source == db.SourceMCP && existing.Source != db.SourceMCP {
-			return "", nil, fmt.Errorf("page %q already exists and was uploaded by %s; refusing to overwrite (use another filename)", existing.Filename, existing.Source)
+		// 普通 token 只能覆盖自己写的课件；站点根 token 等同管理员，可以覆盖任何课件
+		// （旧内容会进 page_revisions，删掉也能从 trash 捞回来）。
+		if source == db.SourceMCP && existing.Source != db.SourceMCP && !canManageAdmin {
+			return "", nil, fmt.Errorf("refusing to overwrite: page %q was uploaded by %s; this token is folder-scoped, so it can only overwrite lessons with source=mcp (use a site-root token for full CRUD)", existing.Filename, existing.Source)
 		}
 		now := time.Now().Unix()
+		// 覆盖前先存一版：AI 改坏课件的成本比多一行数据高得多。
+		if err := s.store.SnapshotPage(ctx, q, existing.ID, now); err != nil {
+			return "", nil, err
+		}
 		if err := s.store.UpdatePageContent(ctx, q, existing.ID, prep.Title, raw, prep.Body, prep.Size, prep.SHA, source, now); err != nil {
+			return "", nil, err
+		}
+		if _, err := s.store.TrimRevisions(ctx, q, existing.ID, maxRevisionsPerPage); err != nil {
 			return "", nil, err
 		}
 		existing.Title = prep.Title

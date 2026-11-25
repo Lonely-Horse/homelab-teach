@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -17,27 +18,36 @@ import (
 )
 
 type Server struct {
-	cfg        *config.Config
-	store      *db.Store
-	auth       *auth.Manager
-	web        fs.FS
-	log        *slog.Logger
-	mcp        *mcpEndpoint
-	mcpLimiter *mcpRateLimiter
+	cfg         *config.Config
+	store       *db.Store
+	auth        *auth.Manager
+	web         fs.FS
+	log         *slog.Logger
+	mcp         *mcpEndpoint
+	mcpLimiter  *mcpRateLimiter
+	quizLimiter *quizLimiter
+	// lessonGuide 是《课件写作规范》全文，由 main 用 go:embed 读进来。
+	// 规范只有一份：instructions / resource / prompt / tool / /guide 都读它。
+	lessonGuide string
 }
 
-func New(cfg *config.Config, store *db.Store, webFS fs.FS, logger *slog.Logger) *Server {
+func New(cfg *config.Config, store *db.Store, webFS fs.FS, lessonGuide string, logger *slog.Logger) *Server {
 	s := &Server{
-		cfg:        cfg,
-		store:      store,
-		auth:       auth.New(store, cfg),
-		web:        webFS,
-		log:        logger,
-		mcpLimiter: newMCPRateLimiter(),
+		cfg:         cfg,
+		store:       store,
+		auth:        auth.New(store, cfg),
+		web:         webFS,
+		log:         logger,
+		mcpLimiter:  newMCPRateLimiter(),
+		quizLimiter: newQuizLimiter(),
+		lessonGuide: lessonGuide,
 	}
 	s.mcp = newMCPEndpoint(s)
 	return s
 }
+
+// dataDir 是数据库所在目录：备份、回收站都放这里（Docker 里就是 /data）。
+func (s *Server) dataDir() string { return filepath.Dir(s.cfg.DBPath) }
 
 type sessionKey struct{}
 
@@ -151,8 +161,8 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // originOK 判断写请求是否来自同源页面。
-// 不要求 Origin 等于写死的域名：浏览器实际访问的 host 与 Origin 一致即可，
-// 这样 localhost、IP、反代域名都不会被误杀；跨站页面的 Origin 仍然对不上。
+// 不写死域名：浏览器访问的 host 与 Origin 一致即可放行，
+// localhost、IP、反代域名都不会被误杀；跨站页面的 Origin 对不上。
 func (s *Server) originOK(r *http.Request) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return true
@@ -189,6 +199,9 @@ func originMatches(raw, reqHost, siteOrigin string) bool {
 	got := normalizeHost(u.Host)
 	if got == normalizeHost(reqHost) {
 		return true
+	}
+	if siteOrigin == "" {
+		return false
 	}
 	site, err := url.Parse(siteOrigin)
 	return err == nil && site.Host != "" && got == normalizeHost(site.Host)
@@ -255,6 +268,8 @@ func (s *Server) publicRoute(w http.ResponseWriter, r *http.Request) {
 		s.serveCourseware(w, r)
 	case strings.HasPrefix(p, "/api/site/"):
 		s.handlePublicSite(w, r)
+	case p == "/guide":
+		s.handleGuidePage(w, r)
 	case p == "/healthz":
 		s.handleHealthz(w, r)
 	case strings.HasPrefix(p, "/api/"):
