@@ -537,6 +537,11 @@ input.inline-input {
   .coursebar .title { font-size: 12.5px; }
   .course-nav .btn { padding: 6px 8px; font-size: 12.5px; }
 
+  /* 移动端隐藏顶栏，面板直接从课程栏下沿下拉；留出底部安全区。 */
+  .course-sheet { top: var(--coursebar-h); max-height: 76vh; border-radius: 0 0 12px 12px; }
+  .course-save-bar { padding-bottom: calc(9px + env(safe-area-inset-bottom, 0px)); }
+  .course-sheet-head, .course-sheet-body, .course-save-bar { padding-left: 12px; padding-right: 12px; }
+
   .sidebar {
     position: fixed;
     top: 0;
@@ -608,7 +613,7 @@ input.inline-input {
 .mistake-tip { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .mistake-btn { color: var(--danger); }
 
-/* ---------------- 课程状态：所属课程与上次学到 ---------------- */
+/* ---------------- 课程状态：工具栏下拉面板 ---------------- */
 
 /* 课程入口：轻量文字按钮，跟随标题，不抢注意力 */
 .course-chip {
@@ -626,48 +631,66 @@ input.inline-input {
   cursor: pointer;
 }
 .course-chip::before { content: '课程 · '; }
-.course-chip::after { content: ' ›'; }
+.course-chip::after { content: ' ›'; display: inline-block; transition: transform .18s ease; }
 .course-chip[hidden] { display: none; }
 .course-chip:hover { color: var(--text); background: var(--surface-2); }
 .course-chip[aria-expanded="true"] { color: var(--text); background: var(--surface-2); }
+.course-chip[aria-expanded="true"]::after { transform: rotate(90deg); }
 
-/* 课程状态：右侧抽屉（覆盖在课件上，不挤压正文） */
-.course-backdrop {
-  position: fixed;
-  inset: var(--topbar-h) 0 0 0;
-  background: rgba(0, 0, 0, .28);
-  z-index: 40;
-  animation: fade-in .14s ease;
-}
-.course-backdrop[hidden] { display: none; }
-
+/* 面板本体：挂在课程栏下方，整块从栏后面滑下来（z-index 低于顶栏/课程栏）。
+   关闭态用 transform + visibility，不用 display:none，否则没有动画。 */
 .course-sheet {
   position: fixed;
-  top: var(--topbar-h);
+  top: calc(var(--topbar-h) + var(--coursebar-h));
+  left: 0;
   right: 0;
-  bottom: 0;
-  z-index: 41;
-  width: min(420px, 92vw);
+  z-index: 39;
+  max-height: min(68vh, 640px);
+  display: flex;
+  justify-content: center;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0 0 14px 14px;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, .18);
+  transform: translateY(-105%);
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    transform .28s cubic-bezier(.2, .85, .25, 1),
+    opacity .18s ease,
+    visibility 0s linear .28s;
+}
+.course-sheet.open {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  transition:
+    transform .28s cubic-bezier(.2, .85, .25, 1),
+    opacity .14s ease,
+    visibility 0s;
+}
+.course-sheet-inner {
+  width: min(100%, 920px);
+  max-height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--surface);
-  border-left: 1px solid var(--border);
-  box-shadow: -12px 0 28px rgba(0, 0, 0, .12);
-  animation: slide-in .18s ease;
 }
-.course-sheet[hidden] { display: none; }
 
-@keyframes slide-in { from { transform: translateX(12px); opacity: .6; } to { transform: none; opacity: 1; } }
-@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+/* 课程栏压在面板上面：下拉时面板从栏后面出来，而不是盖住工具栏。 */
+.coursebar { position: relative; z-index: 41; }
+
 @media (prefers-reduced-motion: reduce) {
-  .course-sheet, .course-backdrop { animation: none; }
+  .course-sheet,
+  .course-sheet.open { transform: none; transition: opacity .12s ease, visibility 0s linear .12s; }
+  .course-sheet.open { transition: opacity .12s ease, visibility 0s; }
 }
 
 .course-sheet-head {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 14px 14px 10px;
+  padding: 12px 16px 10px;
   border-bottom: 1px solid var(--border);
 }
 .course-sheet-title { min-width: 0; }
@@ -677,36 +700,75 @@ input.inline-input {
 .course-sheet-head .icon-btn { margin-left: auto; }
 
 .course-sheet-body {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  padding: 12px 14px 18px;
+  overscroll-behavior: contain;
+  padding: 10px 16px 14px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 .course-sheet-notice { margin: 0; font-size: 12px; color: var(--muted); }
 .course-sheet-notice.ok { color: var(--ok); }
 .course-sheet-notice.err { color: var(--danger); }
 .course-sheet-notice[hidden] { display: none; }
 
-.course-kicker { margin: 0 0 3px; font-size: 10.5px; letter-spacing: .09em; color: var(--muted); }
-.course-mission-view, .course-notes-view {
-  margin: 0 0 10px;
+/* 点字即编辑：默认长得像正文，hover / focus 才露出输入框。 */
+.course-field { display: flex; flex-direction: column; gap: 2px; }
+.course-kicker {
+  margin: 0;
+  padding-left: 8px;
+  font-size: 10.5px;
+  letter-spacing: .09em;
+  color: var(--muted);
+  transition: color .15s ease;
+}
+.course-field:focus-within .course-kicker { color: var(--accent); }
+
+.course-input {
+  width: 100%;
+  min-height: 1.9em;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
   font-size: 13.5px;
   line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
+  resize: none;
+  overflow: hidden;
+  transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
-.course-mission-view.empty, .course-notes-view.empty { color: var(--muted); }
+.course-input::placeholder { color: var(--muted); }
+.course-input:hover { border-color: var(--border); background: var(--bg); }
+.course-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: var(--bg);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
 .course-meta { margin: 0; font-size: 12px; color: var(--muted); }
 .course-meta + .course-meta { margin-top: 4px; }
-.course-actions { display: flex; gap: 8px; margin-top: 8px; }
 
-.course-edit { display: flex; flex-direction: column; gap: 8px; }
-.course-edit[hidden] { display: none; }
-.course-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-.course-field textarea { width: 100%; resize: vertical; font: inherit; font-size: 13px; }
+/* 底部固定条：只有改过内容才会亮起来，避免“改没改”靠猜。 */
+.course-save-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: 0 0 14px 14px;
+}
+.course-dirty { margin-right: auto; font-size: 12px; color: var(--muted); }
+.course-dirty[hidden] { display: none; }
+.course-save-bar .btn[disabled] { opacity: .45; cursor: default; }
+
 
 .course-records-section { border-top: 1px solid var(--border); padding-top: 10px; }
 .course-records-section h3 { margin: 0 0 6px; font-size: 12.5px; color: var(--muted); font-weight: 500; }
@@ -717,7 +779,7 @@ input.inline-input {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 34vh;
+  max-height: min(30vh, 260px);
   overflow: auto;
 }
 .course-record-list li {
@@ -730,6 +792,7 @@ input.inline-input {
   word-break: break-word;
 }
 .course-empty { color: var(--muted); border-style: dashed; }
+.course-record-list li.record-new { border-color: var(--accent); }
 .course-record-add { display: flex; gap: 8px; align-items: flex-start; }
 .course-record-add textarea { flex: 1; font: inherit; font-size: 13px; resize: vertical; }
 

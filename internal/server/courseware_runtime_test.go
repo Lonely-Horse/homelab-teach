@@ -25,6 +25,12 @@ func TestInjectPageMetaIntoHead(t *testing.T) {
 			t.Fatalf("runtime missing %q: long questions/options would be dropped silently", want)
 		}
 	}
+	// 上报成功要回消息给外层，否则工具栏的「本课 N 道错题」永远停在打开那一刻。
+	for _, want := range []string{"teach:quiz-reported", "else if (r.ok)", "window.location.origin"} {
+		if !bytes.Contains(out, []byte(want)) {
+			t.Fatalf("runtime missing %q: mistake count would not refresh after answering", want)
+		}
+	}
 	headEnd := bytes.Index(out, []byte("</head>"))
 	if headEnd < 0 || bytes.Index(out, []byte("window.__teach")) > headEnd {
 		t.Fatal("runtime must be injected before </head>")

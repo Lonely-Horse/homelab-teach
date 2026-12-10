@@ -85,55 +85,49 @@
     <ul id="mistakeList" class="mistake-list"></ul>
     <p class="mistake-tip">只列最近一次答错的题；题干是作答当时的快照，原文回课件里看。</p>
   </div>
-  <!-- 课程状态：右侧抽屉，先读后改；不挤压课件、不跳页。 -->
-  <div id="courseBackdrop" class="course-backdrop" hidden></div>
-  <aside id="coursePanel" class="course-sheet" hidden aria-label="课程状态" role="dialog" aria-modal="false">
-    <header class="course-sheet-head">
-      <div class="course-sheet-title">
-        <h2 id="coursePanelName">课程</h2>
-        <p id="coursePanelSub" class="course-sheet-sub"></p>
-      </div>
-      <button id="coursePanelClose" class="icon-btn" type="button" aria-label="关闭课程状态">×</button>
-    </header>
+  <!-- 课程状态：从工具栏下拉的浮动面板；覆盖在课件上，不挤压正文。 -->
+  <aside id="coursePanel" class="course-sheet" aria-label="课程状态" role="dialog" aria-modal="false">
+    <div class="course-sheet-inner">
+      <header class="course-sheet-head">
+        <div class="course-sheet-title">
+          <h2 id="coursePanelName">课程</h2>
+          <p id="coursePanelSub" class="course-sheet-sub"></p>
+        </div>
+        <button id="coursePanelClose" class="icon-btn" type="button" aria-label="关闭课程状态">×</button>
+      </header>
 
-    <div class="course-sheet-body">
-      <p id="coursePanelNotice" class="course-sheet-notice" hidden></p>
+      <div class="course-sheet-body">
+        <p id="coursePanelNotice" class="course-sheet-notice" hidden></p>
 
-      <section id="courseViewMode" class="course-view">
-        <p class="course-kicker">MISSION</p>
-        <p id="courseMissionView" class="course-mission-view"></p>
-        <p class="course-kicker">说明</p>
-        <p id="courseNotesView" class="course-notes-view"></p>
+        <!-- 点字就是编辑：不碰就保持阅读状态，改过之后底部才亮起「保存」。 -->
+        <label class="course-field">
+          <span class="course-kicker">MISSION · 只有你能写，AI 只读</span>
+          <textarea id="courseMission" class="course-input" rows="1" maxlength="2000"
+            placeholder="点这里写一句：这门课要达成什么（写完它就成了课程根，AI 才能读到）"></textarea>
+        </label>
+        <label class="course-field">
+          <span class="course-kicker">说明 · 你和 AI 都能写，后写覆盖</span>
+          <textarea id="courseNotes" class="course-input" rows="2" maxlength="8000"
+            placeholder="点这里写：教材、进度、约定…"></textarea>
+        </label>
         <p id="courseNotesBy" class="course-meta"></p>
         <p id="courseLastViewed" class="course-meta"></p>
-        <div class="course-actions">
-          <button id="courseEditBtn" class="btn small" type="button">编辑</button>
-        </div>
-      </section>
 
-      <section id="courseEditMode" class="course-edit" hidden>
-        <label class="course-field">
-          <span>MISSION（只有你能写，AI 只读）</span>
-          <textarea id="courseMission" rows="2" maxlength="2000"></textarea>
-        </label>
-        <label class="course-field">
-          <span>说明（你和 AI 都能写，后写覆盖）</span>
-          <textarea id="courseNotes" rows="3" maxlength="8000"></textarea>
-        </label>
-        <div class="course-actions">
-          <button id="courseSaveBtn" class="btn small primary" type="button">保存</button>
-          <button id="courseCancelBtn" class="btn small" type="button">取消</button>
-        </div>
-      </section>
+        <section class="course-records-section">
+          <h3>学习记录 <span id="courseRecordCount" class="course-meta"></span></h3>
+          <ul id="courseRecordList" class="course-record-list"></ul>
+          <div class="course-record-add">
+            <textarea id="courseRecordBody" rows="2" maxlength="8000" placeholder="今天学了什么、卡在哪"></textarea>
+            <button id="courseRecordBtn" class="btn small" type="button">追加</button>
+          </div>
+        </section>
+      </div>
 
-      <section class="course-records-section">
-        <h3>学习记录 <span id="courseRecordCount" class="course-meta"></span></h3>
-        <ul id="courseRecordList" class="course-record-list"></ul>
-        <div class="course-record-add">
-          <textarea id="courseRecordBody" rows="2" maxlength="8000" placeholder="今天学了什么、卡在哪"></textarea>
-          <button id="courseRecordBtn" class="btn small" type="button">追加</button>
-        </div>
-      </section>
+      <footer class="course-save-bar">
+        <span id="courseDirtyHint" class="course-dirty" hidden>有未保存的改动</span>
+        <button id="courseCancelBtn" class="btn small" type="button" disabled>撤销</button>
+        <button id="courseSaveBtn" class="btn small primary" type="button" disabled>保存</button>
+      </footer>
     </div>
   </aside>
 

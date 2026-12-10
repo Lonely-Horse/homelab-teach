@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 )
 
 // QuizAttempt 是一条答题记录。题干/选项是作答当时的快照，
@@ -30,9 +31,12 @@ type MistakeItem struct {
 	Question    string   `json:"question"`
 	Options     []string `json:"options"`
 	AnswerIndex int      `json:"answer_index"`
-	Attempts    int      `json:"attempts"`
-	Wrongs      int      `json:"wrongs"`
-	LastAt      int64    `json:"last_at"`
+	// LastAnswer 是最近一次作答选的项（课件侧约定为 A/B/C…）。
+	// 空白说明那次上报没带答案，展示层直接跳过。
+	LastAnswer string `json:"last_answer"`
+	Attempts   int    `json:"attempts"`
+	Wrongs     int    `json:"wrongs"`
+	LastAt     int64  `json:"last_at"`
 }
 
 func (s *Store) InsertQuizAttempt(ctx context.Context, q Querier, a *QuizAttempt) error {
@@ -87,34 +91,40 @@ const subtreeCTE = `WITH RECURSIVE tree(id, depth) AS (
 	WHERE t.depth < 64
 )`
 
+// 聚合范围只有两种：整棵子树（课程 / MCP 维度）与单份课件（工具栏提示）。
+// 两处必须同口径，所以合成一条 SQL，只把范围条件当参数拼进去。
+const (
+	scopeSubtree = `page_id IN (SELECT id FROM pages WHERE folder_id IN (SELECT id FROM tree))`
+	scopePage    = `page_id = ?`
+)
+
 // 聚合口径：最近一次答错才算「待重做」；错过次数多的优先，其次距上次作答久的优先。
-// 注意开头是逗号：它要拼在 subtreeCTE 的 WITH 列表后面，不能另起一个 WITH。
-const mistakesSelect = `, ranked AS (
-	SELECT page_id, qid, correct, question, options, answer_index, created_at, id,
+// %s 是上面两个范围常量之一，不接收任何用户输入。
+const mistakesSelect = `ranked AS (
+	SELECT page_id, qid, correct, answer, question, options, answer_index, created_at, id,
 	       ROW_NUMBER() OVER (
 	         PARTITION BY page_id, qid
 	         ORDER BY created_at DESC, id DESC
 	       ) AS rn
 	FROM quiz_attempts
-	WHERE page_id IN (SELECT id FROM pages WHERE folder_id IN (SELECT id FROM tree))
+	WHERE %s
 ), agg AS (
 	SELECT page_id, qid,
 	       COUNT(*)         AS attempts,
 	       SUM(1 - correct) AS wrongs,
 	       MAX(created_at)  AS last_at
 	FROM quiz_attempts
-	WHERE page_id IN (SELECT id FROM pages WHERE folder_id IN (SELECT id FROM tree))
+	WHERE %s
 	GROUP BY page_id, qid
 )
 SELECT a.page_id, a.qid, a.attempts, a.wrongs, a.last_at,
        p.folder_id, p.filename, p.title,
-       r.question, r.options, r.answer_index
+       r.question, r.options, r.answer_index, r.answer
 FROM agg a
 JOIN ranked r ON r.page_id = a.page_id AND r.qid = a.qid AND r.rn = 1
 JOIN pages  p ON p.id = a.page_id
 WHERE r.correct = 0
-ORDER BY a.wrongs DESC, a.last_at ASC
-LIMIT ?`
+ORDER BY a.wrongs DESC, a.last_at ASC`
 
 // MistakesInFolder 返回某个文件夹子树内的待重做错题。
 // folderID 可以是 token 根，也可以是它下面的某个目录。
@@ -122,7 +132,8 @@ func (s *Store) MistakesInFolder(ctx context.Context, q Querier, folderID int64,
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := q.QueryContext(ctx, subtreeCTE+mistakesSelect, folderID, limit)
+	query := subtreeCTE + ", " + fmt.Sprintf(mistakesSelect, scopeSubtree, scopeSubtree) + " LIMIT ?"
+	rows, err := q.QueryContext(ctx, query, folderID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -132,31 +143,8 @@ func (s *Store) MistakesInFolder(ctx context.Context, q Querier, folderID int64,
 
 // MistakesForPage 返回单份课件的待重做错题，供工具栏提示使用。
 func (s *Store) MistakesForPage(ctx context.Context, q Querier, pageID string) ([]MistakeItem, error) {
-	rows, err := q.QueryContext(ctx,
-		`WITH ranked AS (
-			SELECT page_id, qid, correct, question, options, answer_index, created_at, id,
-			       ROW_NUMBER() OVER (
-			         PARTITION BY page_id, qid
-			         ORDER BY created_at DESC, id DESC
-			       ) AS rn
-			FROM quiz_attempts WHERE page_id = ?
-		), agg AS (
-			SELECT page_id, qid,
-			       COUNT(*)         AS attempts,
-			       SUM(1 - correct) AS wrongs,
-			       MAX(created_at)  AS last_at
-			FROM quiz_attempts WHERE page_id = ?
-			GROUP BY page_id, qid
-		)
-		SELECT a.page_id, a.qid, a.attempts, a.wrongs, a.last_at,
-		       p.folder_id, p.filename, p.title,
-		       r.question, r.options, r.answer_index
-		FROM agg a
-		JOIN ranked r ON r.page_id = a.page_id AND r.qid = a.qid AND r.rn = 1
-		JOIN pages  p ON p.id = a.page_id
-		WHERE r.correct = 0
-		ORDER BY a.wrongs DESC, a.last_at ASC`,
-		pageID, pageID)
+	query := "WITH " + fmt.Sprintf(mistakesSelect, scopePage, scopePage)
+	rows, err := q.QueryContext(ctx, query, pageID, pageID)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +163,7 @@ func scanMistakes(rows interface {
 		var rawOpts string
 		if err := rows.Scan(&it.PageID, &it.QID, &it.Attempts, &it.Wrongs, &it.LastAt,
 			&it.FolderID, &it.Filename, &it.Title,
-			&it.Question, &rawOpts, &it.AnswerIndex); err != nil {
+			&it.Question, &rawOpts, &it.AnswerIndex, &it.LastAnswer); err != nil {
 			return nil, err
 		}
 		if rawOpts != "" {

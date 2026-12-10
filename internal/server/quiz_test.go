@@ -85,6 +85,7 @@ type pageContext struct {
 		Question    string   `json:"question"`
 		Options     []string `json:"options"`
 		AnswerIndex int      `json:"answer_index"`
+		LastAnswer  string   `json:"last_answer"`
 		Wrongs      int      `json:"wrongs"`
 		LastAt      int64    `json:"last_at"`
 	} `json:"items"`
@@ -148,6 +149,9 @@ func TestQuizReportAndMistakeAggregation(t *testing.T) {
 	if it.QID != "a1b2c3d4" || it.Wrongs != 2 || it.AnswerIndex != 1 || len(it.Options) != 4 {
 		t.Fatalf("mistake item = %+v", it)
 	}
+	if it.LastAnswer != "C" {
+		t.Fatalf("last_answer = %q, want C（最近一次作答选的项）", it.LastAnswer)
+	}
 	if it.Question != "串 abab 的 next 数组是？" {
 		t.Fatalf("question snapshot = %q", it.Question)
 	}
@@ -159,6 +163,31 @@ func TestQuizReportAndMistakeAggregation(t *testing.T) {
 	}
 	if n != 3 {
 		t.Fatalf("quiz_attempts = %d, want 3", n)
+	}
+}
+
+// 错题列表里的「上次选 X」必须跟着最近一次作答走，不能停在第一次。
+func TestMistakeShowsLatestAnswer(t *testing.T) {
+	e := newTestEnv(t)
+	e.mustLogin()
+	folderID := e.createFolder("数构")
+	e.uploadLesson(folderID, "08-quiz.html", quizHTML)
+
+	for _, answer := range []string{"A", "D"} {
+		body := quizBody(folderID, "08-quiz.html", "a1b2c3d4", false)
+		body["answer"] = answer
+		if resp := e.postJSON("/admin/api/quiz", body); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("quiz report answer=%s = %d", answer, resp.StatusCode)
+		}
+	}
+
+	var ctx pageContext
+	decode(t, e.postJSON("/admin/api/page-context", map[string]any{"folder_id": folderID, "filename": "08-quiz.html"}), &ctx)
+	if len(ctx.Items) != 1 {
+		t.Fatalf("mistakes = %d, want 1", len(ctx.Items))
+	}
+	if it := ctx.Items[0]; it.LastAnswer != "D" || it.Wrongs != 2 {
+		t.Fatalf("mistake = %+v, want last_answer=D wrongs=2", it)
 	}
 }
 

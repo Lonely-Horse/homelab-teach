@@ -38,6 +38,7 @@ type courseJSON struct {
 		Body      string `json:"body"`
 		CreatedAt int64  `json:"created_at"`
 	} `json:"records"`
+	RecordCount int `json:"record_count"`
 }
 
 func (e *testEnv) getCourse(folderID int64) *courseJSON {
@@ -224,6 +225,9 @@ func TestLearningRecordsAppendOnly(t *testing.T) {
 	if len(got.Records) != 1 || got.Records[0].Author != "human" {
 		t.Fatalf("records = %+v", got.Records)
 	}
+	if got.RecordCount != 1 {
+		t.Fatalf("record_count = %d, want 1", got.RecordCount)
+	}
 
 	// 只追加：没有改/删路由。
 	for _, c := range []struct {
@@ -259,6 +263,9 @@ func TestLearningRecordsOrderAndLimit(t *testing.T) {
 	got := e.getCourse(courseID)
 	if len(got.Records) != 20 {
 		t.Fatalf("records = %d, want 20 (默认最近 20 条)", len(got.Records))
+	}
+	if got.RecordCount != 25 {
+		t.Fatalf("record_count = %d, want 25（总数不能被截断成 20）", got.RecordCount)
 	}
 	if got.Records[0].Body != "记录 25" {
 		t.Fatalf("first record = %q, want newest first", got.Records[0].Body)

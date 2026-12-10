@@ -49,6 +49,7 @@ type mistakeResponse struct {
 	Question    string   `json:"question"`
 	Options     []string `json:"options"`
 	AnswerIndex int      `json:"answer_index"`
+	LastAnswer  string   `json:"last_answer"`
 	Wrongs      int      `json:"wrongs"`
 	LastAt      int64    `json:"last_at"`
 }
@@ -234,6 +235,7 @@ func (s *Server) handlePageContext(w http.ResponseWriter, r *http.Request) {
 			Question:    it.Question,
 			Options:     opts,
 			AnswerIndex: it.AnswerIndex,
+			LastAnswer:  it.LastAnswer,
 			Wrongs:      it.Wrongs,
 			LastAt:      it.LastAt,
 		})

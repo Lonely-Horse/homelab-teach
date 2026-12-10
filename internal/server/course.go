@@ -54,6 +54,9 @@ type courseResponse struct {
 	UpdatedAt      int64                `json:"updated_at"`
 	LastViewed     *lastViewedView      `json:"last_viewed"`
 	Records        []learningRecordView `json:"records"`
+	// RecordCount 是课程根上的记录总数；Records 只带最近 20 条，
+	// 前端不能拿 len(Records) 当总数显示。
+	RecordCount int `json:"record_count"`
 }
 
 // implicitCourse 找「默认属于哪门课」：没有 MISSION 时，把最上层的普通目录当课程。
@@ -172,6 +175,10 @@ func (s *Server) courseStatus(ctx context.Context, folderID int64) (*courseRespo
 			return nil, err
 		}
 		out.Records = viewRecords(records)
+		out.RecordCount, err = s.store.LearningRecordCount(ctx, s.store.DB, root.ID)
+		if err != nil {
+			return nil, err
+		}
 	} else if root != nil {
 		// 隐式课程：还没有 MISSION，但面板照样能打开（写一句就成课程根）。
 		out.CourseFolderID = root.ID

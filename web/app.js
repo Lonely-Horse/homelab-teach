@@ -38,6 +38,9 @@ const state = {
   treeLoaded: false,
   mistakes: [],
   quizSeq: 0,
+  mistakeSeq: 0,       // 错题请求的序号：后发的响应优先，避免慢响应把数字刷回去
+  currentPage: null,   // 正在看的课件；答题上报后据此刷新本课错题
+  mistakeTimer: 0,     // 连续答题合并刷新用
   admin: null,   // null=未探测；true=管理员会话（外壳也能看私有课件）；false=匿名
 };
 
@@ -179,6 +182,7 @@ async function openCourseIndex() {
   }
   showCourseShell();
   resetQuizUI();
+  state.currentPage = null;
   state.current = null;
   state.currentPages = [];
   $('view').hidden = true;
@@ -271,8 +275,10 @@ function resetQuizUI() {
 
 // loadPageContext 记一次打开并取本课错题。未登录时接口 401，静默不显示任何东西。
 function loadPageContext(page) {
+  state.currentPage = { folder_id: page.folder_id, filename: page.filename };
   resetQuizUI();
   const seq = state.quizSeq;
+  const mseq = state.mistakeSeq;
   fetch('/admin/api/page-context', {
     method: 'POST',
     credentials: 'same-origin',
@@ -282,10 +288,39 @@ function loadPageContext(page) {
     return res.ok ? res.json() : null;
   }).then(function (data) {
     if (!data || seq !== state.quizSeq) return;   // 期间已切到别的课件
-    setMistakes(data.items || []);
+    if (mseq === state.mistakeSeq) setMistakes(data.items || []);   // 更晚的刷新请求优先
     setCourseInfo(data.course || null);
     setLastViewed(data.last_viewed || null);
   }).catch(function () { /* 网络问题不打扰阅读 */ });
+}
+
+// 每答一题，课件的 report 会 postMessage 通知外层；连续点几题合并成一次刷新。
+function scheduleMistakeRefresh() {
+  if (!state.currentPage) return;
+  clearTimeout(state.mistakeTimer);
+  state.mistakeTimer = setTimeout(refreshMistakes, 800);
+}
+
+// refreshMistakes 只更新错题，不动课程信息与「上次学到哪」。
+// page-context 本身是幂等的（打开记录按天去重），直接复用它，不再开一条新接口。
+async function refreshMistakes() {
+  state.mistakeTimer = 0;
+  const page = state.currentPage;
+  if (!page) return;
+  const seq = state.quizSeq;
+  const mseq = ++state.mistakeSeq;
+  try {
+    const res = await fetch('/admin/api/page-context', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(page),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (seq !== state.quizSeq || mseq !== state.mistakeSeq) return;   // 期间已切课件或又发了新请求
+    setMistakes(data.items || []);
+  } catch (e) { /* 错题数字不是阅读的前置条件 */ }
 }
 
 function setMistakes(items) {
@@ -313,6 +348,10 @@ function renderMistakeList() {
     const meta = document.createElement('div');
     meta.className = 'mistake-meta';
     meta.textContent = '错 ' + it.wrongs + ' 次';
+    if (it.last_answer) {
+      // 课件侧约定 answer 是 A/B/C…；万一有人塞了整段文本，也不让面板被撑开。
+      meta.appendChild(document.createTextNode(' · 上次选 ' + String(it.last_answer).slice(0, 12)));
+    }
     const idx = it.answer_index;
     if (typeof idx === 'number' && idx >= 0 && Array.isArray(it.options) && it.options[idx]) {
       const right = document.createElement('span');
@@ -328,32 +367,34 @@ function renderMistakeList() {
 }
 
 /* 所属课程：只有课程根有 MISSION 时后端才返回 course（FR-6）。 */
-/* ---------------- 课程状态：右侧抽屉，先读后改 ---------------- */
+/* ---------------- 课程状态：工具栏下拉面板，点字即编辑 ---------------- */
 
-let coursePanelState = { course: null, loaded: false, editing: false };
+let coursePanelState = { course: null, loaded: false, dirty: false };
 
 function setCourseInfo(course) {
+  coursePanelState = { course: course || null, loaded: false, dirty: false };
+  updateCourseChip();
+  closeCoursePanel();
+}
+
+// 只刷新工具栏入口，不动面板状态（保存后课程改名时用）。
+function updateCourseChip() {
   const chip = $('courseChip');
-  coursePanelState = { course: course || null, loaded: false, editing: false };
+  const course = coursePanelState.course;
   if (!course || !course.name) {
     chip.hidden = true;
     chip.textContent = '';
-    closeCoursePanel();
     return;
   }
   chip.hidden = false;
   chip.textContent = course.name;
-  chip.setAttribute('aria-expanded', 'false');
-  closeCoursePanel();
 }
 
 function closeCoursePanel() {
-  $('coursePanel').hidden = true;
-  $('courseBackdrop').hidden = true;
-  coursePanelState.editing = false;
-  if ($('courseChip') && !$('courseChip').hidden) {
-    $('courseChip').setAttribute('aria-expanded', 'false');
-  }
+  $('coursePanel').classList.remove('open');
+  coursePanelNotice('');
+  const chip = $('courseChip');
+  if (chip && !chip.hidden) chip.setAttribute('aria-expanded', 'false');
 }
 
 function coursePanelNotice(msg, kind) {
@@ -365,17 +406,19 @@ function coursePanelNotice(msg, kind) {
 
 async function toggleCoursePanel(force) {
   const panel = $('coursePanel');
-  const open = typeof force === 'boolean' ? force : panel.hidden;
+  const open = typeof force === 'boolean' ? force : !panel.classList.contains('open');
   if (!open) {
     closeCoursePanel();
     return;
   }
   const course = coursePanelState.course;
   if (!course) return;
-  panel.hidden = false;
-  $('courseBackdrop').hidden = false;
+  panel.classList.add('open');
   $('courseChip').setAttribute('aria-expanded', 'true');
-  if (coursePanelState.loaded) return;
+  if (coursePanelState.loaded) {
+    autoGrowAll();   // 关着的时候量不准，重开时补一次
+    return;
+  }
 
   coursePanelNotice('加载中…');
   try {
@@ -390,18 +433,18 @@ async function toggleCoursePanel(force) {
 
 function renderCoursePanel(data) {
   coursePanelState.data = data;
-  coursePanelState.editing = false;
 
   const name = data.course_name || data.name || '课程';
   $('coursePanelName').textContent = name;
   $('coursePanelSub').textContent = data.mission ? '' : '还没有 MISSION';
   $('coursePanelSub').hidden = !!data.mission;
 
-  $('courseMissionView').textContent = data.mission || '还没写。写一句「这门课要达成什么」，它就会变成课程根，AI 才能读到。';
-  $('courseMissionView').className = 'course-mission-view' + (data.mission ? '' : ' empty');
+  // 有未保存的改动就不回填，免得把正在打的字冲掉。
+  if (!coursePanelState.dirty) {
+    $('courseMission').value = data.mission || '';
+    $('courseNotes').value = data.notes || '';
+  }
 
-  $('courseNotesView').textContent = data.notes || '还没有说明。';
-  $('courseNotesView').className = 'course-notes-view' + (data.notes ? '' : ' empty');
   $('courseNotesBy').textContent = data.notes_by === 'ai'
     ? '说明最后由 AI 写入'
     : (data.notes_by === 'human' ? '说明最后由你写入' : '');
@@ -427,15 +470,57 @@ function renderCoursePanel(data) {
     last.textContent = '还没有打开记录';
   }
 
-  $('courseViewMode').hidden = false;
-  $('courseEditMode').hidden = true;
-  renderCourseRecords(data.records || []);
+  renderCourseRecords(data.records || [], data.record_count || 0);
+  setRecordFormEnabled(!!data.mission);
+  setCourseDirty(coursePanelState.dirty);
+  autoGrowAll();
 }
 
-function renderCourseRecords(records) {
+// 改过才亮：保存/撤销按钮和「有未保存的改动」一起跟着走。
+function setCourseDirty(dirty) {
+  coursePanelState.dirty = !!dirty;
+  $('courseDirtyHint').hidden = !coursePanelState.dirty;
+  $('courseSaveBtn').disabled = !coursePanelState.dirty;
+  $('courseCancelBtn').disabled = !coursePanelState.dirty;
+}
+
+// 跟着内容长高：阅读状态下看起来就是一段正文，而不是一个小方框。
+// 必须先把高度压到 0 再量：textarea 的 height:auto 会退回到 rows 的行数，量出来永远偏高。
+function autoGrow(el) {
+  const MAX = 240;
+  el.style.height = '0px';
+  const chrome = el.offsetHeight - el.clientHeight;   // 上下边框，别漏算
+  const full = el.scrollHeight + chrome;
+  el.style.height = Math.min(full, MAX) + 'px';
+  el.style.overflowY = full > MAX ? 'auto' : 'hidden';
+}
+
+// 面板刚打开 / 刚回填时高度还没结算，等一帧再量。
+function autoGrowAll() {
+  requestAnimationFrame(() => {
+    autoGrow($('courseMission'));
+    autoGrow($('courseNotes'));
+  });
+}
+
+// 学习记录挂在课程根上，课程根由 MISSION 定义：没有 MISSION 就没有地方挂，
+// 提交必然 400。与其让人打完一段字才看到报错，不如直接关掉输入框并说清原因。
+function setRecordFormEnabled(enabled) {
+  $('courseRecordBody').disabled = !enabled;
+  $('courseRecordBtn').disabled = !enabled;
+  $('courseRecordBody').placeholder = enabled
+    ? '今天学了什么、卡在哪（Ctrl+Enter 追加）'
+    : '先在上面写一句 MISSION：这个目录才会变成课程，学习记录才有地方挂';
+}
+
+function renderCourseRecords(records, total) {
   const list = $('courseRecordList');
   list.textContent = '';
-  $('courseRecordCount').textContent = records.length ? records.length + ' 条' : '';
+  // 后端只给最近 20 条，总数是单独统计的：拿 len(records) 当总数会一直显示 20 条。
+  const n = typeof total === 'number' && total > 0 ? total : records.length;
+  $('courseRecordCount').textContent = n
+    ? (n > records.length ? '共 ' + n + ' 条 · 显示最近 ' + records.length + ' 条' : n + ' 条')
+    : '';
   if (!records.length) {
     const li = document.createElement('li');
     li.className = 'course-empty';
@@ -465,65 +550,88 @@ function studyStamp(unix) {
     ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
 
-function enterCourseEdit() {
+function cancelCourseEdits() {
   const data = coursePanelState.data || {};
   $('courseMission').value = data.mission || '';
   $('courseNotes').value = data.notes || '';
-  $('courseViewMode').hidden = true;
-  $('courseEditMode').hidden = false;
-  coursePanelState.editing = true;
-  $('courseMission').focus();
-}
-
-function cancelCourseEdit() {
-  $('courseEditMode').hidden = true;
-  $('courseViewMode').hidden = false;
-  coursePanelState.editing = false;
+  setCourseDirty(false);
+  autoGrowAll();
+  coursePanelNotice('');
 }
 
 async function saveCoursePanel() {
   const course = coursePanelState.course;
-  if (!course) return;
+  if (!course || !coursePanelState.dirty) return;
+  // 没读到服务端状态就保存，会用空 MISSION 覆盖掉真的那一条。
+  if (!coursePanelState.loaded) {
+    coursePanelNotice('课程状态还没读出来，先别保存', 'err');
+    return;
+  }
   const btn = $('courseSaveBtn');
   btn.disabled = true;
+  btn.textContent = '保存中…';
   try {
-    await api('/admin/api/courses/' + encodeURIComponent(course.folder_id), {
+    // PUT 直接返回完整的课程状态，不用再 GET 一次；
+    // 也不再走 setCourseInfo（那会把面板关掉、状态清空）。
+    const data = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id), {
       method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ mission: $('courseMission').value, notes: $('courseNotes').value }),
     });
-    const data = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id));
-    renderCoursePanel(data);
+    coursePanelState.course = {
+      folder_id: data.course_folder_id || course.folder_id,
+      name: data.course_name || data.name || course.name,
+      mission: data.mission,
+    };
+    updateCourseChip();
+    setCourseDirty(false);
+    renderCoursePanel(data);   // 回填服务端结果，并刷新记录区的可用状态
     coursePanelNotice('已保存', 'ok');
-    // 工具栏上的课程名可能变了
-    setCourseInfo({ folder_id: data.course_folder_id, name: data.course_name || data.name, mission: data.mission });
-    toggleCoursePanel(true);
   } catch (err) {
     coursePanelNotice(err.message, 'err');
   } finally {
-    btn.disabled = false;
+    btn.textContent = '保存';
+    btn.disabled = !coursePanelState.dirty;
   }
 }
 
 async function addCourseRecord() {
   const course = coursePanelState.course;
   if (!course) return;
-  const text = $('courseRecordBody').value.trim();
-  if (!text) return;
+  const box = $('courseRecordBody');
+  const text = box.value.trim();
+  if (!text) {
+    coursePanelNotice('写一句再追加', 'err');
+    box.focus();
+    return;
+  }
   const btn = $('courseRecordBtn');
   btn.disabled = true;
+  btn.textContent = '追加中…';
   try {
-    await api('/admin/api/courses/' + encodeURIComponent(course.folder_id) + '/records', {
+    // 直接用 POST 返回的那条记录就地插到最前面：不再多打一次 GET。
+    // 之前是「写完再整页重取」，一旦重取失败，记录明明已经存了却提示失败。
+    const rec = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id) + '/records', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ body: text }),
     });
-    $('courseRecordBody').value = '';
-    const data = await api('/admin/api/courses/' + encodeURIComponent(course.folder_id));
-    renderCoursePanel(data);
+    const data = coursePanelState.data || {};
+    data.records = [rec].concat(data.records || []);
+    data.record_count = (data.record_count || 0) + 1;
+    renderCourseRecords(data.records, data.record_count);
+    box.value = '';
     coursePanelNotice('已追加', 'ok');
+    const first = $('courseRecordList').firstElementChild;
+    if (first) {
+      first.classList.add('record-new');
+      first.scrollIntoView({ block: 'nearest' });
+    }
   } catch (err) {
-    coursePanelNotice(err.message, 'err');
+    coursePanelNotice(err.message, 'err');   // 失败时不清空：输入还在
   } finally {
-    btn.disabled = false;
+    btn.textContent = '追加';
+    btn.disabled = $('courseRecordBody').disabled;   // 没有 MISSION 时保持禁用
   }
 }
 
@@ -565,6 +673,7 @@ function showCourseShell() {
 }
 
 function showStageMessage(msg) {
+  state.currentPage = null;
   resetQuizUI();
   $('view').hidden = true;
   $('view').removeAttribute('src');
@@ -824,14 +933,51 @@ function init() {
     toggleCoursePanel().catch(() => {});
   });
   $('coursePanelClose').addEventListener('click', () => closeCoursePanel());
-  $('courseBackdrop').addEventListener('click', () => closeCoursePanel());
-  $('courseEditBtn').addEventListener('click', () => enterCourseEdit());
-  $('courseCancelBtn').addEventListener('click', () => cancelCourseEdit());
+  $('courseCancelBtn').addEventListener('click', () => cancelCourseEdits());
   $('courseSaveBtn').addEventListener('click', () => {
     saveCoursePanel().catch((err) => coursePanelNotice(err.message, 'err'));
   });
+
+  // 点字即编辑：光标进去就能写；动过内容才亮起保存。
+  ['courseMission', 'courseNotes'].forEach((id) => {
+    const el = $(id);
+    el.addEventListener('input', () => {
+      autoGrow(el);
+      setCourseDirty(true);
+    });
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && coursePanelState.dirty) {
+        ev.preventDefault();
+        saveCoursePanel().catch((err) => coursePanelNotice(err.message, 'err'));
+      }
+    });
+  });
+
+  // 点面板外面收起（课件在 iframe 里，那边点击收不到，不算）。
+  document.addEventListener('pointerdown', (ev) => {
+    const panel = $('coursePanel');
+    if (!panel.classList.contains('open')) return;
+    const t = ev.target;
+    if (t && t.closest && t.closest('#coursePanel, #courseChip')) return;
+    closeCoursePanel();
+  });
+
+  // 窗口宽度变了换行会变，行高得重新量。
+  let growTimer = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(growTimer);
+    growTimer = setTimeout(() => {
+      if ($('coursePanel').classList.contains('open')) autoGrowAll();
+    }, 150);
+  });
   $('courseRecordBtn').addEventListener('click', () => {
     addCourseRecord().catch((err) => coursePanelNotice(err.message, 'err'));
+  });
+  $('courseRecordBody').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      addCourseRecord().catch((err) => coursePanelNotice(err.message, 'err'));
+    }
   });
   document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') closeCoursePanel();
@@ -840,7 +986,9 @@ function init() {
   $('mistakeClose').addEventListener('click', () => toggleMistakePanel(false));
   window.addEventListener('message', (ev) => {
     if (ev.origin !== location.origin) return;
-    if (ev.data && ev.data.type === 'teach:unauth') showUnauthHint();
+    if (!ev.data) return;
+    if (ev.data.type === 'teach:unauth') showUnauthHint();
+    if (ev.data.type === 'teach:quiz-reported') scheduleMistakeRefresh();
   });
   $('prevBtn').addEventListener('click', () => {
     const idx = state.currentPages.findIndex((p) => state.current && p.filename === state.current.filename && p.folder_id === state.current.folder_id);

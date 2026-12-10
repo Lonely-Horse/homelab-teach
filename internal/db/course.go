@@ -167,6 +167,14 @@ func (s *Store) LearningRecords(ctx context.Context, q Querier, folderID int64, 
 	return out, rows.Err()
 }
 
+// LearningRecordCount 返回某个目录自己的记录数（不含子树）。
+func (s *Store) LearningRecordCount(ctx context.Context, q Querier, folderID int64) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM learning_records WHERE folder_id = ?`, folderID).Scan(&n)
+	return n, err
+}
+
 // LearningRecordCounts 返回每个文件夹自己的记录数（不含子树）。
 // 后台树的「将同时删除 N 条学习记录」由调用方按子树累加。
 func (s *Store) LearningRecordCounts(ctx context.Context, q Querier) (map[int64]int, error) {

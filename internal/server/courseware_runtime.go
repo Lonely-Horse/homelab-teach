@@ -13,7 +13,8 @@ import (
 // 结果是一条记录都不产生，而且没有任何报错。
 //
 // 上报失败一律静默（catch、非 401 不处理）：答题体验不能被网络问题打断。
-// 只有 401 会 postMessage 给外层页面，用来显示「未登录，本次不记录」。
+// 401 会 postMessage 给外层页面，用来显示「未登录，本次不记录」；
+// 成功后也回一条，外层据此刷新「本课 N 道错题」——数字不能停在打开课件那一刻。
 const teachRuntimeTemplate = `<script>
 window.__teach = (function(){
   var meta = %s;
@@ -48,8 +49,11 @@ window.__teach = (function(){
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(body)
     }).then(function(r){
-      if (r.status === 401 && window.parent !== window) {
-        window.parent.postMessage({type: 'teach:unauth'}, '*');
+      if (window.parent === window) return;
+      if (r.status === 401) {
+        window.parent.postMessage({type: 'teach:unauth'}, window.location.origin);
+      } else if (r.ok) {
+        window.parent.postMessage({type: 'teach:quiz-reported'}, window.location.origin);
       }
     }).catch(function(){});
   }
