@@ -662,14 +662,14 @@ MCP 的管理动作（`delete_lesson` / `rename_lesson` / `move_lesson`）都走
 - Cookie：`sid`，`HttpOnly`、`SameSite=Lax`、生产环境 `Secure`，有效期 7 天
 - 续期：每 24 小时续一次；7 天不活跃失效
 - 密码指纹：`hex(sha256(adminSalt字符串 + adminHash字符串))[:16]` 写进会话；换密码后旧会话自动失效
-- 登录限流：单 IP 连续失败 5 次锁 15 分钟；全局 60 次/分钟
+- 登录限流：单 IP 连续失败 5 次锁 15 分钟；全局 1200 次/分钟
 - 写操作 Origin 校验：优先看 `Sec-Fetch-Site`，没有则比较 Origin 与请求 Host / `X-Forwarded-Host`（不写死域名）
 
 MCP 认证（与人类会话完全隔离）：
 
 - 只认 `Authorization: Bearer hlteach_mcp_...`，管理员 cookie 拿到 MCP 端点是 401
 - 每个请求都按 sha256 查库 + 校验过期/撤销，不是会话级缓存，撤销立即生效
-- `scopes` 六个：`folders:read`、`folders:create`、`folders:write`、`lessons:read`、`lessons:write`、`lessons:manage`
+- `scopes` 七个：`folders:read`、`folders:create`、`folders:write`、`lessons:read`、`lessons:write`、`lessons:manage`、`lessons:content`
 - `root_folder_id` 限定视野：所有路径都相对它解析，接口不接受 `folder_id`，从设计上避免越权访问别的子树
 - 限流按 token id 记账：60 次/分钟、突发 30、每 UTC 日请求体 1GiB；超限 `429` + `Retry-After`
 - `last_used_at` 最多每 5 分钟更新一次，避免每个请求都写库
@@ -897,7 +897,7 @@ curl -i http://127.0.0.1:4399/f/2/lesson1.html
 - 单管理员，没有多用户、权限组、通用审计日志（只有 `get_lesson` 的读正文审计，保留 90 天）
 - 凭证在 `internal/config/secrets.local.go`（不进版本库），换密码要重新 `-hash` + 重新编译，旧会话同时失效
 - 单域名部署，课件与后台同源（见 §7）
-- 课件只能上传/替换，不能在线编辑；没有版本历史
+- 课件只能上传/替换，不能在线编辑；覆盖上传保留最近 3 个旧版本，可在后台「版本」面板回滚；首次上传没有历史版本
 - 搜索是 `LIKE` 扫描，不是 FTS5；课件量大时性能会下降
 - 单文件 ≤ 8MB，整批导入 ≤ 200MB
 - MCP 通道只支持单文件 HTML：不能传 CSS/JS/图片等资源；删除是硬删除（但有 `data/trash/` 归档兜底，30 天）
@@ -915,7 +915,8 @@ curl -i http://127.0.0.1:4399/f/2/lesson1.html
 - `page_views` 只记日期不记时长；学习进度（`last_viewed`）目前只给后台 UI，还没暴露给 MCP
 - 答题上报的限流是进程内固定窗口：重启清零，多副本各算各的
 - 后台拖拽依赖桌面浏览器；触屏设备无法拖拽（可再加点击选择目标文件夹）
-- 没有定时备份，需要自己把 `data/backups/` 纳入异地备份
+- 自动备份每天一份、保留 7 天，但只落在本机 `data/backups/`，仍需自己纳入异地备份
+- 登录限流键取 `X-Forwarded-For` 末段：要求反代用 `$proxy_add_x_forwarded_for` 追加；直连时该头可被伪造；前面有 CDN 时同一 CDN 节点后的用户共用一个键。
 
 ---
 

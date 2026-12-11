@@ -338,10 +338,13 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 }
 
 func clientIP(r *http.Request) string {
+	// 反代把真实对端追加在 X-Forwarded-For 末尾，取最后一个非空段；不校验它是不是合法 IP。
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first := strings.TrimSpace(strings.Split(xff, ",")[0])
-		if first != "" {
-			return first
+		parts := strings.Split(xff, ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if seg := strings.TrimSpace(parts[i]); seg != "" {
+				return seg
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

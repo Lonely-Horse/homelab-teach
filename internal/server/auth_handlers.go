@@ -58,6 +58,7 @@ func (s *Server) handleLoginPost(w http.ResponseWriter, r *http.Request) {
 
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := r.ParseForm(); err != nil {
+		s.auth.Limiter().Fail(ip)
 		writeErr(w, http.StatusBadRequest, "bad_request", "表单格式错误")
 		return
 	}

@@ -368,7 +368,7 @@ func registerMCPTools(server *mcp.Server, s *Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "ensure_folder",
 		Title:       "Ensure folder",
-		Description: "Create a folder path if it does not exist. New folders inherit visibility and are private by default. upload_lesson can also create missing folders, so call this only when you need the folder before writing files.",
+		Description: "Create a folder path if it does not exist. New folders are created explicitly private (is_public=0), regardless of parent visibility. upload_lesson can also create missing folders, so call this only when you need the folder before writing files.",
 		Annotations: &mcp.ToolAnnotations{
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),

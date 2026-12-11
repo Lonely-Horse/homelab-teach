@@ -17,6 +17,7 @@ const (
 
 type ipEntry struct {
 	fails       int
+	inFlight    int
 	lockedUntil time.Time
 	lastSeen    time.Time
 }
@@ -39,60 +40,60 @@ func (l *Limiter) Allow(ip string) (bool, int) {
 	defer l.mu.Unlock()
 
 	now := time.Now()
+	e := l.ips[ip]
+	// 锁定中的 IP 直接拒绝：不消耗全局配额，否则一个已锁 IP 就能把所有人挡在门外。
+	if e != nil && e.lockedUntil.After(now) {
+		return false, retrySeconds(e.lockedUntil.Sub(now))
+	}
+	// 空闲超过 lockDuration 的未锁定条目，旧失败计数已不连续，清零后再判阈值。
+	resetIdleFailures(e, now)
+	// 失败 + 在途预约已达阈值：并发请求也不能绕过 5 次锁，且不消耗全局配额。
+	if e != nil && e.fails+e.inFlight >= maxFailures {
+		return false, 1
+	}
+
 	if l.windowStart.IsZero() || now.Sub(l.windowStart) >= globalWindow {
 		l.windowStart = now
 		l.globalCount = 0
 	}
 	l.globalCount++
 	if l.globalCount > globalLimit {
-		retry := int(globalWindow.Seconds() - now.Sub(l.windowStart).Seconds())
-		if retry < 1 {
-			retry = 1
-		}
-		return false, retry
+		return false, retrySeconds(globalWindow - now.Sub(l.windowStart))
 	}
-
-	if e, ok := l.ips[ip]; ok && e.lockedUntil.After(now) {
-		retry := int(time.Until(e.lockedUntil).Seconds())
-		if retry < 1 {
-			retry = 1
-		}
-		return false, retry
+	if e == nil {
+		e = &ipEntry{}
+		l.ips[ip] = e
 	}
+	e.inFlight++
+	e.lastSeen = now
 	return true, 0
 }
 
-// Fail 记录一次失败；连续 5 次后锁定 15 分钟。
+// Fail 记录一次失败并结算在途预约；连续 5 次后锁定 15 分钟。
 func (l *Limiter) Fail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := time.Now()
-	if len(l.ips) > maxIPEntries {
-		l.ips = make(map[string]*ipEntry)
-	}
-	for k, e := range l.ips {
-		if !e.lockedUntil.After(now) && now.Sub(e.lastSeen) > lockDuration {
-			delete(l.ips, k)
-		}
-	}
+	l.evict(now, ip)
 
-	e, ok := l.ips[ip]
-	if !ok {
+	e := l.ips[ip]
+	if e == nil {
 		e = &ipEntry{}
 		l.ips[ip] = e
 	}
-	e.lastSeen = now
+	if e.inFlight > 0 {
+		e.inFlight--
+	}
+	if e.lockedUntil.After(now) {
+		e.lastSeen = now
+		return
+	}
 	e.fails++
 	if e.fails >= maxFailures {
 		e.fails = 0
+		e.inFlight = 0
 		e.lockedUntil = now.Add(lockDuration)
 	}
-}
-
-// Success 清零该 IP 的失败计数。
-func (l *Limiter) Success(ip string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	delete(l.ips, ip)
+	e.lastSeen = now
 }
